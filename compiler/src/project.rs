@@ -172,9 +172,10 @@ pub fn qualify(module: &str, name: &str) -> String {
 /// Rename top-level functions and type declarations of non-entry modules so
 /// independently authored files cannot collide after merging.
 pub fn qualify_module_items(module: &mut ProjectModule) {
-    if module.path.is_empty() {
-        return;
-    }
+    // Entry items keep their bare names (`qualify("", name)` is a no-op), but
+    // the entry file's field and `impl` annotations are canonicalized exactly
+    // like every other file, so an entry implementation for an imported type
+    // names the qualified target.
     fn rename(statement: &mut Statement, prefix: &str) {
         match statement {
             Statement::Function(function) => {
@@ -199,37 +200,60 @@ pub fn qualify_module_items(module: &mut ProjectModule) {
     // Field and variant annotations belong to the declaring file's namespace.
     // Qualify them now so construction sites in other files can resolve the
     // declared types without importing every name themselves.
-    let aliases = file_aliases(
-        &module.path,
-        &module.program,
-        &parse_imports(&module.program),
-    );
-    fn canonicalize_fields(statement: &mut Statement, aliases: &HashMap<String, String>) {
+    let imports = parse_imports(&module.program);
+    let aliases = file_aliases(&module.path, &module.program, &imports);
+    let module_aliases = file_module_aliases(&module.path, &imports);
+    fn canonicalize_fields(
+        statement: &mut Statement,
+        aliases: &HashMap<String, String>,
+        module_aliases: &HashMap<String, String>,
+    ) {
         match statement {
             Statement::TypeDeclaration(declaration) => {
                 for field in &mut declaration.fields {
-                    field.annotation = crate::hir::canonicalize_type_annotation(
+                    field.annotation = crate::hir::canonicalize_type_annotation_in(
                         &field.annotation,
                         aliases,
+                        module_aliases,
                         &declaration.type_parameters,
                     );
                 }
                 for variant in &mut declaration.variants {
                     for payload in &mut variant.payload {
-                        *payload = crate::hir::canonicalize_type_annotation(
+                        *payload = crate::hir::canonicalize_type_annotation_in(
                             payload,
                             aliases,
+                            module_aliases,
                             &declaration.type_parameters,
                         );
                     }
                 }
             }
-            Statement::Export(inner) => canonicalize_fields(inner, aliases),
+            // `impl` targets and trait names belong to the declaring file too,
+            // so an implementation in a non-entry module names the qualified
+            // type/trait that the merged program declares.
+            Statement::ImplBlock(implementation) => {
+                implementation.target = crate::hir::canonicalize_type_annotation_in(
+                    &implementation.target,
+                    aliases,
+                    module_aliases,
+                    &[],
+                );
+                if let Some(trait_name) = &mut implementation.trait_name {
+                    *trait_name = crate::hir::canonicalize_type_annotation_in(
+                        trait_name,
+                        aliases,
+                        module_aliases,
+                        &[],
+                    );
+                }
+            }
+            Statement::Export(inner) => canonicalize_fields(inner, aliases, module_aliases),
             _ => {}
         }
     }
     for statement in &mut module.program.statements {
-        canonicalize_fields(statement, &aliases);
+        canonicalize_fields(statement, &aliases, &module_aliases);
     }
 }
 
@@ -245,11 +269,13 @@ pub fn compile_modules(modules: &mut [ProjectModule]) -> Result<crate::nir::Modu
             crate::hir::analyze_module(&module.program, module.source_name.clone(), &context)?;
         let imports = parse_imports(&module.program);
         let aliases = file_aliases(&module.path, &module.program, &imports);
+        let module_aliases = file_module_aliases(&module.path, &imports);
         files.push(crate::nir::ProjectFile {
             path: module.path.clone(),
             hir,
             imports,
             aliases,
+            module_aliases,
         });
     }
     crate::nir::lower_project_files(&files)
@@ -299,6 +325,28 @@ pub(crate) fn file_aliases(
     aliases
 }
 
+/// Module-alias and full-path rewrites for one file: `import app.math as m`
+/// makes both `m` and `app.math` name the canonical `app::math`. The file's
+/// own path is included so an already-qualified self-reference is stable.
+pub(crate) fn file_module_aliases(
+    path: &str,
+    imports: &[ModuleImport],
+) -> HashMap<String, String> {
+    let mut aliases = HashMap::new();
+    if !path.is_empty() {
+        let own = normalize_path(path);
+        aliases.insert(own.clone(), own);
+    }
+    for import in imports {
+        if let ModuleImport::Whole { path, alias } = import {
+            let canonical = normalize_path(path);
+            aliases.insert(alias.clone(), canonical.clone());
+            aliases.insert(path.clone(), canonical);
+        }
+    }
+    aliases
+}
+
 /// Name-resolution context for one file: own-module types plus selected
 /// imports (which may name types or functions; harmless either way).
 fn module_context(module: &ProjectModule) -> crate::hir::ModuleContext {
@@ -306,6 +354,7 @@ fn module_context(module: &ProjectModule) -> crate::hir::ModuleContext {
     crate::hir::ModuleContext {
         module: module.path.clone(),
         aliases: file_aliases(&module.path, &module.program, &imports),
+        module_aliases: file_module_aliases(&module.path, &imports),
     }
 }
 

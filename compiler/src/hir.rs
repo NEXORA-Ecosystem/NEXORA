@@ -1,6 +1,8 @@
 use crate::ast::{Program, Statement};
 use crate::diagnostic::Diagnostic;
-use crate::nir::{split_type_arguments, stable_type_id, FunctionSignature, Type};
+use crate::nir::{
+    nominal_identity, param_identity, split_type_arguments, FunctionSignature, Type,
+};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +19,10 @@ pub struct HirModule {
 pub struct ModuleContext {
     pub module: String,
     pub aliases: HashMap<String, String>,
+    /// Module-alias and full-module-path rewrites for qualified type names:
+    /// `m` -> `app::math` for `import app.math as m`, and `app.math` ->
+    /// `app::math` for `import app.math`.
+    pub module_aliases: HashMap<String, String>,
 }
 
 pub fn analyze(program: &Program, source_name: impl Into<String>) -> Result<HirModule, Diagnostic> {
@@ -106,6 +112,7 @@ pub fn analyze_module(
                     annotation,
                     &type_names,
                     &context.aliases,
+                    &context.module_aliases,
                     &generic_arities,
                     &type_parameters,
                 )
@@ -114,7 +121,12 @@ pub fn analyze_module(
             };
             parameters.push((parameter.name.clone(), ty));
             parameter_annotations.push(parameter.annotation.as_ref().map(|annotation| {
-                canonicalize_type_annotation(annotation, &context.aliases, &type_parameters)
+                canonicalize_type_annotation_in(
+                    annotation,
+                    &context.aliases,
+                    &context.module_aliases,
+                    &type_parameters,
+                )
             }));
         }
         let mut param_names = std::collections::HashSet::new();
@@ -132,6 +144,7 @@ pub fn analyze_module(
                 annotation,
                 &type_names,
                 &context.aliases,
+                &context.module_aliases,
                 &generic_arities,
                 &type_parameters,
             )
@@ -139,7 +152,12 @@ pub fn analyze_module(
             None => Type::Unknown,
         };
         let return_annotation = function.return_type.as_ref().map(|annotation| {
-            canonicalize_type_annotation(annotation, &context.aliases, &type_parameters)
+            canonicalize_type_annotation_in(
+                annotation,
+                &context.aliases,
+                &context.module_aliases,
+                &type_parameters,
+            )
         });
         functions.push(FunctionSignature {
             name: name.clone(),
@@ -245,54 +263,176 @@ pub(crate) fn canonicalize_type_annotation(
     aliases: &HashMap<String, String>,
     parameters: &[String],
 ) -> String {
+    canonicalize_type_annotation_in(annotation, aliases, &HashMap::new(), parameters)
+}
+
+/// Canonical form of one type annotation in the declaring file's namespace.
+///
+/// Bare names resolve through `aliases` (own and selected-import types), and
+/// qualified paths resolve through `module_aliases` (`m` for
+/// `import app.math as m`) while dotted and `::` spellings normalize to one
+/// `app::math::Name` identity. Whole identifier chains are rewritten at once,
+/// so an already-qualified name is never rewritten segment by segment, and
+/// quoted literals are copied verbatim.
+pub(crate) fn canonicalize_type_annotation_in(
+    annotation: &str,
+    aliases: &HashMap<String, String>,
+    module_aliases: &HashMap<String, String>,
+    parameters: &[String],
+) -> String {
     let mut canonical = String::with_capacity(annotation.len());
-    let mut identifier_start: Option<usize> = None;
-    for (index, character) in annotation.char_indices() {
-        if character.is_ascii_alphanumeric() || character == '_' {
-            identifier_start.get_or_insert(index);
+    let mut index = 0usize;
+    while index < annotation.len() {
+        let character = annotation[index..].chars().next().expect("in bounds");
+        // Never rewrite the contents of a quoted literal, even if a malformed
+        // annotation puts one in type position.
+        if character == '"' || character == '\'' {
+            let quote = character;
+            canonical.push(quote);
+            index += quote.len_utf8();
+            while index < annotation.len() {
+                let inner = annotation[index..].chars().next().expect("in bounds");
+                index += inner.len_utf8();
+                canonical.push(inner);
+                if inner == '\\' {
+                    if index < annotation.len() {
+                        let escaped = annotation[index..].chars().next().expect("in bounds");
+                        index += escaped.len_utf8();
+                        canonical.push(escaped);
+                    }
+                    continue;
+                }
+                if inner == quote {
+                    break;
+                }
+            }
             continue;
         }
-        if let Some(start) = identifier_start.take() {
-            push_canonical_identifier(
-                &mut canonical,
-                &annotation[start..index],
-                aliases,
-                parameters,
-            );
+        if !is_identifier_start(character) {
+            canonical.push(character);
+            index += character.len_utf8();
+            continue;
         }
-        canonical.push(character);
-    }
-    if let Some(start) = identifier_start {
-        push_canonical_identifier(&mut canonical, &annotation[start..], aliases, parameters);
+        let start = index;
+        index += character.len_utf8();
+        while index < annotation.len() {
+            let ch = annotation[index..].chars().next().expect("in bounds");
+            if !is_identifier_continue(ch) {
+                break;
+            }
+            index += ch.len_utf8();
+        }
+        let mut parts = vec![annotation[start..index].to_owned()];
+        loop {
+            let mut look = index;
+            if annotation[look..].starts_with("::") {
+                look += 2;
+            } else if annotation[look..].starts_with('.') {
+                look += 1;
+            } else {
+                break;
+            }
+            let Some(ch) = annotation[look..].chars().next() else {
+                break;
+            };
+            if !is_identifier_start(ch) {
+                break;
+            }
+            let segment_start = look;
+            look += ch.len_utf8();
+            while look < annotation.len() {
+                let c = annotation[look..].chars().next().expect("in bounds");
+                if !is_identifier_continue(c) {
+                    break;
+                }
+                look += c.len_utf8();
+            }
+            parts.push(annotation[segment_start..look].to_owned());
+            index = look;
+        }
+        canonical.push_str(&canonicalize_type_path(
+            &parts,
+            aliases,
+            module_aliases,
+            parameters,
+        ));
     }
     canonical
 }
 
-fn push_canonical_identifier(
-    out: &mut String,
-    identifier: &str,
+fn is_identifier_start(character: char) -> bool {
+    character.is_ascii_alphabetic() || character == '_'
+}
+
+fn is_identifier_continue(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '_'
+}
+
+fn canonicalize_type_path(
+    parts: &[String],
     aliases: &HashMap<String, String>,
+    module_aliases: &HashMap<String, String>,
     parameters: &[String],
-) {
-    if parameters.iter().any(|parameter| parameter == identifier) {
-        out.push_str(identifier);
-    } else if let Some(qualified) = aliases.get(identifier) {
-        out.push_str(qualified);
-    } else {
-        out.push_str(identifier);
+) -> String {
+    if parts.len() == 1 {
+        let identifier = &parts[0];
+        if parameters.iter().any(|parameter| parameter == identifier) {
+            return identifier.clone();
+        }
+        return aliases
+            .get(identifier)
+            .cloned()
+            .unwrap_or_else(|| identifier.clone());
     }
+    // A type alias may expand the first segment only when the rest names a
+    // nested item (`Alias.Inner`); module aliases are matched by longest
+    // prefix so `m.Box` and `app.math.Box` converge.
+    for length in (1..parts.len()).rev() {
+        let prefix = parts[..length].join("::");
+        if let Some(module) = module_aliases.get(&prefix) {
+            let mut out = module.clone();
+            for part in &parts[length..] {
+                out.push_str("::");
+                out.push_str(part);
+            }
+            return out;
+        }
+    }
+    let normalized = parts.join("::");
+    if let Some(module) = module_aliases.get(&normalized) {
+        return module.clone();
+    }
+    if !parameters.iter().any(|parameter| parameter == &parts[0]) {
+        if let Some(base) = aliases.get(&parts[0]) {
+            let mut out = base.clone();
+            for part in &parts[1..] {
+                out.push_str("::");
+                out.push_str(part);
+            }
+            return out;
+        }
+    }
+    normalized
 }
 
 fn resolve_type(
     name: &str,
     known_types: &[String],
     aliases: &HashMap<String, String>,
+    module_aliases: &HashMap<String, String>,
     generic_arities: &HashMap<String, usize>,
     params: &[String],
 ) -> Result<Type, TypeResolveError> {
+    let canonicalized = canonicalize_type_annotation_in(name, aliases, module_aliases, params);
+    let name = canonicalized.as_str();
+    let is_declared = |base: &str| {
+        known_types.iter().any(|known| known == base)
+            || aliases.contains_key(base)
+            || aliases.values().any(|qualified| qualified == base)
+    };
     // A function's own type parameters are in scope before any concrete type.
     if params.iter().any(|param| param == name) {
-        return Ok(Type::Param(stable_type_id(name)));
+        return Ok(Type::Param(param_identity(name)));
     }
     // A reference annotation (`&T`, `&mut T`) validates the type it wraps:
     // strip the wrapper before looking for a generic instantiation, so
@@ -308,9 +448,7 @@ fn resolve_type(
             let base = &checked[..open];
             // A declared type shadows the builtin spelling, so the container
             // names are not reserved globally (WP-B).
-            let declared_here = generic_arities.contains_key(base)
-                || known_types.iter().any(|known| known == base)
-                || aliases.contains_key(base);
+            let declared_here = generic_arities.contains_key(base) || is_declared(base);
             let is_builtin = !declared_here
                 && matches!(
                     base,
@@ -337,7 +475,7 @@ fn resolve_type(
                     None => {
                         // Imported generic types are declared in another file;
                         // their arity is validated where they are declared.
-                        if !aliases.contains_key(base) {
+                        if !is_declared(base) {
                             return Err(TypeResolveError::Unknown);
                         }
                     }
@@ -345,19 +483,23 @@ fn resolve_type(
             }
         }
     }
-    crate::nir::type_from_name_scoped(name, aliases, params, &|base| {
-        known_types.iter().any(|known| known == base) || aliases.contains_key(base)
-    })
-    .or_else(|| {
-        aliases
-            .get(name)
-            .map(|qualified| Type::Generic(stable_type_id(qualified)))
-    })
-    .or_else(|| {
-        known_types
-            .iter()
-            .any(|known| known == name)
-            .then(|| Type::Generic(stable_type_id(name)))
-    })
-    .ok_or(TypeResolveError::Unknown)
+    crate::nir::type_from_name_scoped(name, aliases, params, &is_declared)
+        .or_else(|| {
+            aliases
+                .get(name)
+                .map(|qualified| Type::Generic(nominal_identity(qualified)))
+        })
+        .or_else(|| {
+            aliases
+                .values()
+                .any(|qualified| qualified == name)
+                .then(|| Type::Generic(nominal_identity(name)))
+        })
+        .or_else(|| {
+            known_types
+                .iter()
+                .any(|known| known == name)
+                .then(|| Type::Generic(nominal_identity(name)))
+        })
+        .ok_or(TypeResolveError::Unknown)
 }

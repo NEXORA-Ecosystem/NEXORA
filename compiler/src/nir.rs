@@ -746,11 +746,14 @@ pub fn lower_hir(hir: &crate::hir::HirModule) -> Result<Module, Diagnostic> {
     // calls (`std.math.sqrt`) and selected imports (`from std.strings import …`)
     // resolve; the entry file is the root namespace.
     let imports = crate::project::parse_imports(&hir.program);
+    let aliases = crate::project::file_aliases("", &hir.program, &imports);
+    let module_aliases = crate::project::file_module_aliases("", &imports);
     lower_project_files(&[ProjectFile {
         path: String::new(),
         hir: hir.clone(),
         imports,
-        aliases: HashMap::new(),
+        aliases,
+        module_aliases,
     }])
 }
 
@@ -758,6 +761,13 @@ pub fn lower_hir(hir: &crate::hir::HirModule) -> Result<Module, Diagnostic> {
 /// keeps the root namespace; every other file owns its dotted path.
 pub fn lower_project_files(files: &[ProjectFile]) -> Result<Module, Diagnostic> {
     validate_ownership_declarations(files)?;
+    let merged_program = Program {
+        statements: files
+            .iter()
+            .flat_map(|file| file.hir.program.statements.clone())
+            .collect(),
+    };
+    validate_type_identity_collisions(&merged_program)?;
     let mut lowerer = Lowerer {
         functions: Vec::new(),
         signatures: files
@@ -798,6 +808,8 @@ pub fn lower_project_files(files: &[ProjectFile]) -> Result<Module, Diagnostic> 
         current_module: String::new(),
         file_imports: Vec::new(),
         type_aliases: HashMap::new(),
+        module_aliases: HashMap::new(),
+        pending_type_collision: None,
         async_counter: 0,
         closure_counter: 0,
         externs: HashMap::new(),
@@ -824,9 +836,13 @@ pub fn lower_project_files(files: &[ProjectFile]) -> Result<Module, Diagnostic> 
         lowerer.current_module = file.path.clone();
         lowerer.file_imports = file.imports.clone();
         lowerer.type_aliases = file.aliases.clone();
+        lowerer.module_aliases = file.module_aliases.clone();
         lowerer.source_name = file.hir.source_name.clone();
         for statement in &file.hir.program.statements {
             lowerer.lower_statement(statement)?;
+            if let Some(collision) = lowerer.pending_type_collision.take() {
+                return Err(collision);
+            }
         }
     }
     // Metadata names the entry file (loaded last).
@@ -1046,6 +1062,52 @@ fn is_reference_annotation(annotation: &str) -> bool {
 /// borrow scope. NXL borrows are lexical: a reference may be read and written,
 /// passed to a function, and held in a local binding, but it may not be
 /// returned, stored in a field or enum payload, or captured by a closure.
+/// Reject two declarations whose hashed identities agree. This is a real
+/// collision, not a duplicate name, and must fail closed with its own
+/// diagnostic instead of the duplicate-declaration message.
+fn validate_type_identity_collisions(program: &Program) -> Result<(), Diagnostic> {
+    fn walk(
+        statements: &[Statement],
+        seen: &mut HashMap<TypeId, String>,
+    ) -> Result<(), Diagnostic> {
+        for statement in statements {
+            let name = match statement {
+                Statement::TypeDeclaration(declaration) => Some(&declaration.name),
+                Statement::TypeAlias(alias) => Some(&alias.name),
+                Statement::Export(inner) => {
+                    walk(std::slice::from_ref(inner), seen)?;
+                    None
+                }
+                _ => None,
+            };
+            let Some(name) = name else {
+                continue;
+            };
+            let id = nominal_identity(name);
+            match seen.get(&id) {
+                Some(existing) if existing != name => {
+                    return Err(Diagnostic::error(
+                        "NXL3002",
+                        format!(
+                            "type identity collision: '{existing}' and '{name}' hash to the same declaration identity #{id:08X}"
+                        ),
+                        statement_span(statement),
+                    )
+                    .with_help("rename one of the colliding type declarations"));
+                }
+                Some(_) => {}
+                None => {
+                    seen.insert(id, name.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    let mut seen = HashMap::new();
+    walk(&program.statements, &mut seen)
+}
+
 fn validate_ownership_declarations(files: &[ProjectFile]) -> Result<(), Diagnostic> {
     for file in files {
         for statement in &file.hir.program.statements {
@@ -1150,10 +1212,10 @@ fn module_declarations(program: &Program) -> (Vec<TypeDefinition>, Vec<String>, 
                 let parameters = declaration
                     .type_parameters
                     .iter()
-                    .map(|parameter| stable_type_id(parameter))
+                    .map(|parameter| param_identity(parameter))
                     .collect::<Vec<_>>();
                 type_definitions.push(TypeDefinition {
-                    id: stable_type_id(&declaration.name),
+                    id: nominal_identity(&declaration.name),
                     name: declaration.name.clone(),
                     kind,
                     parameters,
@@ -1167,7 +1229,7 @@ fn module_declarations(program: &Program) -> (Vec<TypeDefinition>, Vec<String>, 
                                 &declaration.type_parameters,
                                 &is_declared,
                             )
-                            .unwrap_or_else(|| Type::Generic(stable_type_id(&field.annotation)));
+                            .unwrap_or_else(|| Type::Generic(nominal_identity(&field.annotation)));
                             (field.name.clone(), ty)
                         })
                         .collect(),
@@ -1187,7 +1249,7 @@ fn module_declarations(program: &Program) -> (Vec<TypeDefinition>, Vec<String>, 
                                             &declaration.type_parameters,
                                             &is_declared,
                                         )
-                                        .unwrap_or_else(|| Type::Generic(stable_type_id(ty)))
+                                        .unwrap_or_else(|| Type::Generic(nominal_identity(ty)))
                                     })
                                     .collect(),
                             )
@@ -1196,18 +1258,18 @@ fn module_declarations(program: &Program) -> (Vec<TypeDefinition>, Vec<String>, 
                 });
             }
             Statement::TypeAlias(alias) => type_definitions.push(TypeDefinition {
-                id: stable_type_id(&alias.name),
+                id: nominal_identity(&alias.name),
                 name: alias.name.clone(),
                 kind: TypeDefinitionKind::Alias,
                 parameters: alias
                     .type_parameters
                     .iter()
-                    .map(|parameter| stable_type_id(parameter))
+                    .map(|parameter| param_identity(parameter))
                     .collect(),
                 fields: vec![(
                     "target".to_owned(),
                     type_from_name(&alias.target, &HashMap::new())
-                        .unwrap_or_else(|| Type::Generic(stable_type_id(&alias.target))),
+                        .unwrap_or_else(|| Type::Generic(nominal_identity(&alias.target))),
                 )],
                 variants: Vec::new(),
             }),
@@ -1499,10 +1561,25 @@ impl Module {
                 ));
             }
         }
-        let mut type_ids = std::collections::HashSet::new();
+        let mut type_ids = std::collections::HashMap::new();
         let mut type_names = std::collections::HashSet::new();
         for definition in &self.type_definitions {
-            if !type_ids.insert(definition.id) || !type_names.insert(definition.name.as_str()) {
+            if let Some(existing) = type_ids.get(&definition.id) {
+                if existing != &definition.name {
+                    return Err(Diagnostic::error(
+                        "NXL3002",
+                        format!(
+                            "type identity collision: '{existing}' and '{}' hash to the same declaration identity #{:08X}",
+                            definition.name, definition.id
+                        ),
+                        Span::default(),
+                    )
+                    .with_help("rename one of the colliding type declarations"));
+                }
+            } else {
+                type_ids.insert(definition.id, definition.name.clone());
+            }
+            if !type_names.insert(definition.name.as_str()) {
                 return Err(Diagnostic::error(
                     "NXL3001",
                     format!("module contains duplicate type '{}'", definition.name),
@@ -2812,9 +2889,10 @@ fn mix_type_id(left: TypeId, right: TypeId) -> TypeId {
 
 /// A stable fingerprint for the argument list of an instantiated generic type.
 fn argument_fingerprint(arguments: &[Type]) -> TypeId {
-    arguments.iter().fold(1, |hash, argument| {
+    let hash = arguments.iter().fold(1, |hash, argument| {
         mix_type_id(hash, type_identity(*argument))
-    })
+    });
+    FINGERPRINT_ID_TAG | (hash & ID_HASH_MASK)
 }
 
 /// Whether a produced value may flow into an expected type.
@@ -2840,6 +2918,52 @@ fn types_compatible(actual: Type, expected: Type) -> bool {
     }
 }
 
+/// Top-byte tags partition the identity space. A hash collision can then only
+/// confuse two types inside one partition, never a primitive with a nominal
+/// type or a generic parameter with a declared type of the same name.
+const PRIMITIVE_ID_TAG: TypeId = 0x1000_0000;
+const NOMINAL_ID_TAG: TypeId = 0x2000_0000;
+const PARAM_ID_TAG: TypeId = 0x3000_0000;
+const STRUCTURAL_ID_TAG: TypeId = 0x4000_0000;
+const FINGERPRINT_ID_TAG: TypeId = 0x5000_0000;
+const ID_HASH_MASK: TypeId = 0x0FFF_FFFF;
+
+fn tagged_id(tag: TypeId, hash: TypeId) -> TypeId {
+    if hash == 0 {
+        0
+    } else {
+        tag | (hash & ID_HASH_MASK)
+    }
+}
+
+/// The identity of a declared (nominal) user type. Tagged so a user type
+/// named `Int` cannot equal the primitive and a struct named `T` cannot equal
+/// a generic parameter named `T`.
+pub(crate) fn nominal_identity(name: &str) -> TypeId {
+    tagged_id(NOMINAL_ID_TAG, stable_type_id(name))
+}
+
+/// The identity of an unsubstituted generic parameter. A separate partition
+/// from [`nominal_identity`] and primitive identities.
+pub(crate) fn param_identity(name: &str) -> TypeId {
+    tagged_id(PARAM_ID_TAG, stable_type_id(name))
+}
+
+fn primitive_identity(name: &str) -> TypeId {
+    tagged_id(PRIMITIVE_ID_TAG, stable_type_id(name))
+}
+
+/// A structural identity (array, optional, task, channel, result, map,
+/// tuple). Structural types cannot collide with nominal, primitive or
+/// parameter identities by construction.
+fn structural_identity(tag: TypeId, hash: TypeId) -> TypeId {
+    if hash == 0 {
+        0
+    } else {
+        tagged_id(STRUCTURAL_ID_TAG, mix_type_id(tag, hash))
+    }
+}
+
 /// Tag mixed into an array's element identity. `Type::Array` stores the
 /// identity of its element; without a tag, `Array<Int>` and `Int` would have
 /// the same id and `&Int` would accept a borrow of `[Int]`.
@@ -2852,14 +2976,12 @@ const TASK_ID_TAG: TypeId = 0xC2B2_AE35;
 const CHANNEL_ID_TAG: TypeId = 0x27D4_EB2F;
 const RESULT_OK_ID_TAG: TypeId = 0x1656_67B1;
 const RESULT_ERROR_ID_TAG: TypeId = 0x7F4A_7C15;
+const RESULT_ID_TAG: TypeId = 0x3C6E_F372;
+const MAP_ID_TAG: TypeId = 0x6A09_E667;
+const TUPLE_ID_TAG: TypeId = 0x510E_527F;
 
 fn tagged_identity(tag: TypeId, argument: Type) -> TypeId {
-    let identity = type_identity(argument);
-    if identity == 0 {
-        0
-    } else {
-        mix_type_id(tag, identity)
-    }
+    structural_identity(tag, type_identity(argument))
 }
 
 /// The identity of an array type: its element identity, mixed with a tag so
@@ -2869,20 +2991,22 @@ fn array_identity(element: Type) -> TypeId {
 }
 
 fn array_identity_from_id(element: TypeId) -> TypeId {
-    if element == 0 {
-        0
-    } else {
-        mix_type_id(ARRAY_ID_TAG, element)
-    }
+    structural_identity(ARRAY_ID_TAG, element)
+}
+
+/// Tuple identities remain annotation-derived: tuple values are not supported
+/// at runtime, so the written element list is a stable discriminator.
+fn tuple_identity(name: &str) -> TypeId {
+    structural_identity(TUPLE_ID_TAG, stable_type_id(name))
 }
 
 fn type_identity(ty: Type) -> TypeId {
     match ty {
-        Type::Int => stable_type_id("Int"),
-        Type::Float => stable_type_id("Float"),
-        Type::Bool => stable_type_id("Bool"),
-        Type::String => stable_type_id("String"),
-        Type::Void => stable_type_id("Void"),
+        Type::Int => primitive_identity("Int"),
+        Type::Float => primitive_identity("Float"),
+        Type::Bool => primitive_identity("Bool"),
+        Type::String => primitive_identity("String"),
+        Type::Void => primitive_identity("Void"),
         Type::Array(id)
         | Type::Tuple(id)
         | Type::Map(id)
@@ -2896,7 +3020,9 @@ fn type_identity(ty: Type) -> TypeId {
         | Type::Param(id)
         | Type::Function(id)
         | Type::ForeignHandle(id) => id,
-        Type::Result(ok, error) => ok ^ error.rotate_left(1),
+        Type::Result(ok, error) => {
+            structural_identity(RESULT_ID_TAG, ok ^ error.rotate_left(1))
+        }
         Type::Instance(base, arguments) => mix_type_id(base, arguments),
         Type::Unknown => 0,
     }
@@ -3207,6 +3333,12 @@ struct Lowerer {
     program: Program,
     /// Dotted path of the file currently being lowered ("" for the entry).
     current_module: String,
+    /// Module-alias and full-path rewrites for qualified type names.
+    module_aliases: HashMap<String, String>,
+    /// A generic-instance fingerprint collision detected while lowering.
+    /// Lowering stops with this deterministic diagnostic rather than silently
+    /// reusing another instantiation's argument list.
+    pending_type_collision: Option<Diagnostic>,
     /// Monotonic counter for synthesized async-worker names.
     async_counter: u32,
     /// Monotonic counter for synthesized closure names.
@@ -3263,6 +3395,7 @@ pub struct ProjectFile {
     pub hir: crate::hir::HirModule,
     pub imports: Vec<crate::project::ModuleImport>,
     pub aliases: HashMap<String, String>,
+    pub module_aliases: HashMap<String, String>,
 }
 
 /// Short display name for diagnostics (`app::models#User` -> `User`).
@@ -3573,7 +3706,9 @@ impl Lowerer {
                         return Err(Diagnostic::error(
                             "NXL2001",
                             format!(
-                                "type mismatch for '{name}': expected {expected:?}, found {actual:?}"
+                                "type mismatch for '{name}': expected {}, found {}",
+                                self.describe_type(expected),
+                                self.describe_type(actual)
                             ),
                             *span,
                         ));
@@ -3720,7 +3855,9 @@ impl Lowerer {
                                 return Err(Diagnostic::error(
                                     "NXL2001",
                                     format!(
-                                        "return value has type {actual:?}, expected {expected:?}"
+                                        "return value has type {}, expected {}",
+                                        self.describe_type(actual),
+                                        self.describe_type(expected)
                                     ),
                                     *span,
                                 ));
@@ -4400,11 +4537,14 @@ impl Lowerer {
                         self.lower_statement(statement)?;
                     }
                     // Resolve the annotation through imports so
-                    // `catch e: User` matches imported types too.
-                    let annotation = catch
-                        .annotation
-                        .as_ref()
-                        .map(|annotation| self.resolve_type_alias(annotation));
+                    // `catch e: User` matches imported types too, and reject
+                    // annotations whose runtime identity is indistinguishable.
+                    let annotation = match &catch.annotation {
+                        Some(annotation) => {
+                            Some(self.catch_runtime_type_name(annotation, catch.span)?)
+                        }
+                        None => None,
+                    };
                     lowered_catches.push(TryCatch {
                         name: catch.name.clone(),
                         annotation,
@@ -4507,8 +4647,14 @@ impl Lowerer {
     }
 
     fn resolve_type(&self, annotation: &str) -> Option<Type> {
-        type_from_name_scoped(
+        let annotation = crate::hir::canonicalize_type_annotation_in(
             annotation,
+            &self.type_aliases,
+            &self.module_aliases,
+            &self.current_type_parameters,
+        );
+        type_from_name_scoped(
+            &annotation,
             &self.type_aliases,
             &self.current_type_parameters,
             &|base| self.type_is_declared(base),
@@ -4516,15 +4662,76 @@ impl Lowerer {
         .or_else(|| {
             self.current_type_parameters
                 .iter()
-                .any(|parameter| parameter == annotation)
-                .then(|| Type::Param(stable_type_id(annotation)))
+                .any(|parameter| parameter == &annotation)
+                .then(|| Type::Param(param_identity(&annotation)))
         })
         .or_else(|| {
-            let qualified = self.resolve_type_alias(annotation);
-            self.type_names
-                .contains(&qualified)
-                .then(|| Type::Generic(stable_type_id(&qualified)))
+            let qualified = self.resolve_type_alias(&annotation);
+            self.type_is_declared(&qualified)
+                .then(|| Type::Generic(nominal_identity(&qualified)))
         })
+    }
+
+    /// The one place that maps a written catch annotation to the runtime type
+    /// name both backends compare against (`Value::Object.type_name` in the VM,
+    /// `__nxl_type` in JavaScript). Annotations that runtime identity cannot
+    /// distinguish are rejected here rather than silently mis-dispatching.
+    fn catch_runtime_type_name(&self, annotation: &str, span: Span) -> Result<String, Diagnostic> {
+        let written = annotation.trim();
+        if written.contains('<')
+            || written.contains('[')
+            || written.contains('&')
+            || written.contains('(')
+            || written.contains('?')
+        {
+            return Err(Diagnostic::error(
+                "NXL2014",
+                format!(
+                    "catch annotation '{annotation}' is not supported: runtime type names cannot distinguish generic, nested, array or reference types"
+                ),
+                span,
+            )
+            .with_help("catch the nominal base type (for example `Array`) or use a bare catch"));
+        }
+        if written == "Float" {
+            return Err(Diagnostic::error(
+                "NXL2014",
+                "catch annotation 'Float' is not supported: whole-number floats are indistinguishable from Int in the JavaScript backend",
+                span,
+            )
+            .with_help(
+                "catch the error by a nominal type or use a bare catch; numeric catches must use Int for both backends",
+            ));
+        }
+        if matches!(written, "Int" | "Bool" | "String" | "Void") {
+            return Ok(written.to_owned());
+        }
+        let canonical = self.resolve_type_alias(written);
+        if let Some(declaration) = find_type_declaration(&self.program, &canonical) {
+            let short = short_name(&declaration.name);
+            if matches!(short, "Int" | "Float" | "Bool" | "String" | "Void") {
+                return Err(Diagnostic::error(
+                    "NXL2014",
+                    format!(
+                        "catch annotation '{annotation}' names a user type that shadows a primitive; runtime type names cannot distinguish them"
+                    ),
+                    span,
+                )
+                .with_help("rename the user type, or catch it through a non-primitive nominal name"));
+            }
+            return Ok(canonical);
+        }
+        match written {
+            // A bare array spelling matches every array value; element types
+            // are erased at runtime.
+            "Array" | "List" => Ok("Array".to_owned()),
+            "Task" | "Channel" => Ok(written.to_owned()),
+            _ => Err(Diagnostic::error(
+                "NXL2004",
+                format!("unknown catch type '{annotation}'"),
+                span,
+            )),
+        }
     }
 
     /// Map a bare type name to its qualified form in the current file:
@@ -4595,43 +4802,52 @@ impl Lowerer {
     /// container spellings (WP-B).
     fn type_is_declared(&self, base: &str) -> bool {
         self.type_aliases.contains_key(base)
+            || self.type_aliases.values().any(|qualified| qualified == base)
             || find_type_declaration(&self.program, base).is_some()
             || self.type_names.iter().any(|known| known == base)
     }
 
     fn resolve_type_alias(&self, name: &str) -> String {
-        // Primitives and unknown names pass through untouched.
-        for import in &self.file_imports {
-            if let crate::project::ModuleImport::Selected { path, names } = import {
-                if names.iter().any(|candidate| candidate == name) {
-                    return crate::project::qualify(path, name);
-                }
-            }
+        // Qualified, dotted and module-aliased spellings converge first, then
+        // selected imports and own-module names. Primitives and unknown names
+        // pass through untouched.
+        let canonical = crate::hir::canonicalize_type_annotation_in(
+            name,
+            &self.type_aliases,
+            &self.module_aliases,
+            &self.current_type_parameters,
+        );
+        if self.type_is_declared(&canonical) {
+            return canonical;
         }
         let own = crate::project::qualify(&self.current_module, name);
         if self.type_names.contains(&own) {
             return own;
         }
-        name.to_owned()
+        canonical
     }
 
     /// Resolve a fully substituted annotation to a concrete type. Used for
     /// instantiated generic signatures, whose annotations were canonicalized
     /// by HIR in the declaring file's namespace.
     fn resolve_concrete_annotation(&self, annotation: &str) -> Option<Type> {
-        type_from_name_scoped(annotation, &self.type_aliases, &[], &|base| {
+        let annotation = crate::hir::canonicalize_type_annotation_in(
+            annotation,
+            &self.type_aliases,
+            &self.module_aliases,
+            &[],
+        );
+        type_from_name_scoped(&annotation, &self.type_aliases, &[], &|base| {
             self.type_is_declared(base)
         })
         .or_else(|| {
-            self.type_names
-                .contains(annotation)
-                .then(|| Type::Generic(stable_type_id(annotation)))
+            self.type_is_declared(&annotation)
+                .then(|| Type::Generic(nominal_identity(&annotation)))
         })
         .or_else(|| {
-            let qualified = self.resolve_type_alias(annotation);
-            self.type_names
-                .contains(&qualified)
-                .then(|| Type::Generic(stable_type_id(&qualified)))
+            let qualified = self.resolve_type_alias(&annotation);
+            self.type_is_declared(&qualified)
+                .then(|| Type::Generic(nominal_identity(&qualified)))
         })
     }
 
@@ -4676,7 +4892,19 @@ impl Lowerer {
                     span,
                 ));
             }
-            if let Some(expected) = builtin_type_arity(base) {
+            // Declared user types (local or imported) take precedence over
+            // builtin container spellings, matching HIR and Module 2.7
+            // user-defined Option/Result/Array names.
+            let declared_base = self.resolve_type_alias(base);
+            if let Some(declaration) = find_type_declaration(&self.program, &declared_base) {
+                let expected = declaration.type_parameters.len();
+                if expected == 0 {
+                    return Err(Diagnostic::error(
+                        "NXL2001",
+                        format!("type '{base}' is not generic"),
+                        span,
+                    ));
+                }
                 if expected != arguments.len() {
                     return Err(Diagnostic::error(
                         "NXL2001",
@@ -4693,37 +4921,23 @@ impl Lowerer {
                     format!("type '{base}' is not generic"),
                     span,
                 ));
-            } else {
-                let qualified = self.resolve_type_alias(base);
-                match find_type_declaration(&self.program, &qualified) {
-                    Some(declaration) => {
-                        let expected = declaration.type_parameters.len();
-                        if expected == 0 {
-                            return Err(Diagnostic::error(
-                                "NXL2001",
-                                format!("type '{base}' is not generic"),
-                                span,
-                            ));
-                        }
-                        if expected != arguments.len() {
-                            return Err(Diagnostic::error(
-                                "NXL2001",
-                                format!(
-                                    "type '{base}' expects {expected} type argument(s), found {}",
-                                    arguments.len()
-                                ),
-                                span,
-                            ));
-                        }
-                    }
-                    None => {
-                        return Err(Diagnostic::error(
-                            "NXL2004",
-                            format!("unknown type '{base}' in generic argument"),
-                            span,
-                        ));
-                    }
+            } else if let Some(expected) = builtin_type_arity(base) {
+                if expected != arguments.len() {
+                    return Err(Diagnostic::error(
+                        "NXL2001",
+                        format!(
+                            "type '{base}' expects {expected} type argument(s), found {}",
+                            arguments.len()
+                        ),
+                        span,
+                    ));
                 }
+            } else {
+                return Err(Diagnostic::error(
+                    "NXL2004",
+                    format!("unknown type '{base}' in generic argument"),
+                    span,
+                ));
             }
             for argument in &arguments {
                 self.resolve_type_argument(argument, span)?;
@@ -4737,13 +4951,6 @@ impl Lowerer {
             });
         }
 
-        if let Some(expected) = builtin_type_arity(written) {
-            return Err(Diagnostic::error(
-                "NXL2001",
-                format!("type '{written}' expects {expected} type argument(s), found 0"),
-                span,
-            ));
-        }
         let qualified = self.resolve_type_alias(written);
         if let Some(declaration) = find_type_declaration(&self.program, &qualified) {
             if !declaration.type_parameters.is_empty() {
@@ -4756,6 +4963,12 @@ impl Lowerer {
                     span,
                 ));
             }
+        } else if let Some(expected) = builtin_type_arity(written) {
+            return Err(Diagnostic::error(
+                "NXL2001",
+                format!("type '{written}' expects {expected} type argument(s), found 0"),
+                span,
+            ));
         }
         self.resolve_concrete_annotation(written).ok_or_else(|| {
             Diagnostic::error(
@@ -4909,19 +5122,19 @@ impl Lowerer {
         let mut target_ids = std::collections::HashSet::new();
         match actual {
             Type::Int => {
-                target_ids.insert(stable_type_id("Int"));
+                target_ids.insert(primitive_identity("Int"));
             }
             Type::Float => {
-                target_ids.insert(stable_type_id("Float"));
+                target_ids.insert(primitive_identity("Float"));
             }
             Type::Bool => {
-                target_ids.insert(stable_type_id("Bool"));
+                target_ids.insert(primitive_identity("Bool"));
             }
             Type::String => {
-                target_ids.insert(stable_type_id("String"));
+                target_ids.insert(primitive_identity("String"));
             }
             Type::Void => {
-                target_ids.insert(stable_type_id("Void"));
+                target_ids.insert(primitive_identity("Void"));
             }
             Type::Instance(base, _) => {
                 target_ids.insert(base);
@@ -4933,8 +5146,8 @@ impl Lowerer {
         }
         let written_name = written.split('<').next().unwrap_or(written).trim();
         if !written_name.is_empty() {
-            target_ids.insert(stable_type_id(written_name));
-            target_ids.insert(stable_type_id(&self.resolve_type_alias(written_name)));
+            target_ids.insert(nominal_identity(written_name));
+            target_ids.insert(nominal_identity(&self.resolve_type_alias(written_name)));
         }
         let bound_resolved = self.resolve_type_alias(bound);
         fn impl_block(statement: &Statement) -> Option<&crate::ast::ImplBlock> {
@@ -4961,8 +5174,8 @@ impl Lowerer {
                 return false;
             }
             let target = self.resolve_type_alias(&implementation.target);
-            target_ids.contains(&stable_type_id(&implementation.target))
-                || target_ids.contains(&stable_type_id(&target))
+            target_ids.contains(&nominal_identity(&implementation.target))
+                || target_ids.contains(&nominal_identity(&target))
         })
     }
 
@@ -5009,7 +5222,7 @@ impl Lowerer {
             .iter()
             .zip(type_arguments.iter())
             .zip(resolved_arguments.iter())
-            .map(|((parameter, written), ty)| (stable_type_id(parameter), (*ty, written.clone())))
+            .map(|((parameter, written), ty)| (param_identity(parameter), (*ty, written.clone())))
             .collect::<HashMap<_, _>>();
 
         let mut parameters = Vec::with_capacity(signature.parameters.len());
@@ -5269,7 +5482,7 @@ impl Lowerer {
                 },
                 _ => return None,
             };
-            (stable_type_id(&declaration.name) == base).then(|| declaration.name.clone())
+            (nominal_identity(&declaration.name) == base).then(|| declaration.name.clone())
         })?;
         let qualified = format!("{name}#{method}");
         self.signatures
@@ -6475,7 +6688,7 @@ impl Lowerer {
                     method.span,
                 ));
             }
-            let mut parameters = vec![("self".to_owned(), Type::Generic(stable_type_id(owner)))];
+            let mut parameters = vec![("self".to_owned(), Type::Generic(nominal_identity(owner)))];
             for parameter in &method.parameters {
                 if parameter.name == "self" {
                     return Err(Diagnostic::error(
@@ -6601,7 +6814,7 @@ impl Lowerer {
             let base_instruction = Instruction::StructNew {
                 result: base,
                 type_name: type_name.to_owned(),
-                ty: Type::Generic(stable_type_id(type_name)),
+                ty: Type::Generic(nominal_identity(type_name)),
                 fields: Vec::new(),
                 span,
             };
@@ -6726,7 +6939,7 @@ impl Lowerer {
         let instruction = Instruction::StructNew {
             result,
             type_name: type_name.to_owned(),
-            ty: Type::Generic(stable_type_id(type_name)),
+            ty: Type::Generic(nominal_identity(type_name)),
             fields,
             span,
         };
@@ -6855,7 +7068,9 @@ impl Lowerer {
                     return Err(Diagnostic::error(
                         "NXL2001",
                         format!(
-                            "argument to '{display}' has type {arg_type:?}, expected {param_type:?}"
+                            "argument to '{display}' has type {}, expected {}",
+                            self.describe_type(arg_type),
+                            self.describe_type(*param_type)
                         ),
                         arg.span,
                     ));
@@ -6891,7 +7106,9 @@ impl Lowerer {
                     return Err(Diagnostic::error(
                         "NXL2001",
                         format!(
-                            "argument to '{display}' has type {arg_type:?}, expected {param_type:?}"
+                            "argument to '{display}' has type {}, expected {}",
+                            self.describe_type(arg_type),
+                            self.describe_type(*param_type)
                         ),
                         arg.span,
                     ));
@@ -6975,7 +7192,9 @@ impl Lowerer {
                     return Err(Diagnostic::error(
                         "NXL2001",
                         format!(
-                            "argument to '{display}' has type {arg_type:?}, expected {param_type:?}"
+                            "argument to '{display}' has type {}, expected {}",
+                            self.describe_type(arg_type),
+                            self.describe_type(*param_type)
                         ),
                         arg.span,
                     ));
@@ -7340,9 +7559,9 @@ impl Lowerer {
                     (bindings, resolved)
                 };
                 let ty = if type_parameters.is_empty() {
-                    Type::Generic(stable_type_id(qualified_type))
+                    Type::Generic(nominal_identity(qualified_type))
                 } else {
-                    let base = stable_type_id(qualified_type);
+                    let base = nominal_identity(qualified_type);
                     self.record_instance_arguments(base, &resolved_arguments);
                     Type::Instance(base, argument_fingerprint(&resolved_arguments))
                 };
@@ -7632,7 +7851,7 @@ impl Lowerer {
                                 result,
                                 type_name: variants[0].0.clone(),
                                 variant: name.clone(),
-                                ty: Type::Generic(stable_type_id(&variants[0].0)),
+                                ty: Type::Generic(nominal_identity(&variants[0].0)),
                                 arguments: Vec::new(),
                                 span: expression.span,
                             };
@@ -8019,7 +8238,7 @@ impl Lowerer {
                                     result,
                                     type_name: qualified.clone(),
                                     variant: name.clone(),
-                                    ty: Type::Generic(stable_type_id(&qualified)),
+                                    ty: Type::Generic(nominal_identity(&qualified)),
                                     arguments: Vec::new(),
                                     span: expression.span,
                                 };
@@ -8139,7 +8358,7 @@ impl Lowerer {
                         (
                             None,
                             String::new(),
-                            Type::Generic(stable_type_id(&qualified)),
+                            Type::Generic(nominal_identity(&qualified)),
                             field_types,
                         )
                     } else {
@@ -8221,7 +8440,7 @@ impl Lowerer {
                             .cloned()
                             .zip(argument_strings.iter().cloned())
                             .collect::<HashMap<_, _>>();
-                        let base = stable_type_id(&qualified);
+                        let base = nominal_identity(&qualified);
                         self.record_instance_arguments(base, &resolved_arguments);
                         let instance =
                             Type::Instance(base, argument_fingerprint(&resolved_arguments));
@@ -9097,9 +9316,48 @@ impl Lowerer {
         self.identity_types
             .entry(mix_type_id(base, fingerprint))
             .or_insert(Type::Instance(base, fingerprint));
-        self.instance_arguments
-            .entry((base, fingerprint))
-            .or_insert_with(|| arguments.to_vec());
+        let key = (base, fingerprint);
+        match self.instance_arguments.get(&key) {
+            // Same key and same argument list: this is the ordinary repeated
+            // construction of one instantiation.
+            Some(existing) if existing == arguments => {}
+            // A different argument list produced the same fingerprint. Do not
+            // keep the first one (that would let another instantiation's
+            // arguments leak into type checking); fail closed instead.
+            Some(existing) => {
+                if self.pending_type_collision.is_none() {
+                    let base_name = self
+                        .type_name_by_identity(base)
+                        .unwrap_or_else(|| format!("type#{base:08X}"));
+                    let existing = existing
+                        .iter()
+                        .map(|ty| self.describe_type(*ty))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let incoming = arguments
+                        .iter()
+                        .map(|ty| self.describe_type(*ty))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.pending_type_collision = Some(
+                        Diagnostic::error(
+                            "NXL3002",
+                            format!(
+                                "type identity collision: '{base_name}<{existing}>' and '{base_name}<{incoming}>' share the same fingerprint #{fingerprint:08X}"
+                            ),
+                            Span::default(),
+                        )
+                        .with_help(
+                            "rename one of the colliding types or reduce the nesting depth of the type arguments",
+                        ),
+                    );
+                }
+                return;
+            }
+            None => {
+                self.instance_arguments.insert(key, arguments.to_vec());
+            }
+        }
     }
 
     /// Register a type that was resolved from a written annotation. Hashed
@@ -9151,6 +9409,38 @@ impl Lowerer {
                     self.record_instance_arguments(base, &arguments);
                 }
             }
+            // Container identities are one-way hashes too. Keep their written
+            // argument types so diagnostics can render `Option<Box<Int>>`.
+            Type::Optional(id) | Type::Task(id) | Type::Channel(id) => {
+                if let Some(inner) = single_container_argument(annotation) {
+                    if let Some(argument) = self.resolve_type(inner) {
+                        self.register_annotation_type(inner, argument);
+                        self.identity_types.entry(id).or_insert(argument);
+                    }
+                }
+            }
+            Type::Result(ok_id, error_id) => {
+                let Some(open) = annotation.find('<') else {
+                    return;
+                };
+                if !annotation.ends_with('>') {
+                    return;
+                }
+                let names = split_type_arguments(&annotation[open + 1..annotation.len() - 1]);
+                if names.len() != 2 {
+                    return;
+                }
+                let mut resolved = Vec::with_capacity(2);
+                for name in &names {
+                    let Some(argument) = self.resolve_type(name) else {
+                        return;
+                    };
+                    self.register_annotation_type(name, argument);
+                    resolved.push(argument);
+                }
+                self.identity_types.entry(ok_id).or_insert(resolved[0]);
+                self.identity_types.entry(error_id).or_insert(resolved[1]);
+            }
             _ => {}
         }
     }
@@ -9201,7 +9491,7 @@ impl Lowerer {
             ("String", Type::String),
             ("Void", Type::Void),
         ] {
-            if stable_type_id(name) == id {
+            if primitive_identity(name) == id {
                 return Some(ty);
             }
         }
@@ -9209,20 +9499,20 @@ impl Lowerer {
         self.program.statements.iter().find_map(|statement| {
             let declaration = match statement {
                 Statement::TypeDeclaration(declaration) => declaration,
-                Statement::TypeAlias(alias) if stable_type_id(&alias.name) == id => {
+                Statement::TypeAlias(alias) if nominal_identity(&alias.name) == id => {
                     return Some(Type::Generic(id));
                 }
                 Statement::Export(inner) => {
                     return match inner.as_ref() {
                         Statement::TypeDeclaration(declaration) => {
-                            (stable_type_id(&declaration.name) == id).then_some(Type::Generic(id))
+                            (nominal_identity(&declaration.name) == id).then_some(Type::Generic(id))
                         }
                         _ => None,
                     }
                 }
                 _ => return None,
             };
-            (stable_type_id(&declaration.name) == id).then_some(Type::Generic(id))
+            (nominal_identity(&declaration.name) == id).then_some(Type::Generic(id))
         })
     }
 
@@ -9250,7 +9540,7 @@ impl Lowerer {
                     },
                     _ => return None,
                 };
-                if stable_type_id(&declaration.name) != base {
+                if nominal_identity(&declaration.name) != base {
                     return None;
                 }
                 let declared = declaration
@@ -9354,7 +9644,7 @@ impl Lowerer {
             if annotation.ends_with('>') {
                 let base_name = annotation[..open].trim();
                 let arguments = split_type_arguments(&annotation[open + 1..annotation.len() - 1]);
-                let resolved_base = stable_type_id(
+                let resolved_base = nominal_identity(
                     &self
                         .type_aliases
                         .get(base_name)
@@ -9473,6 +9763,7 @@ impl Lowerer {
                     probe.current_module = file.path.clone();
                     probe.file_imports = file.imports.clone();
                     probe.type_aliases = file.aliases.clone();
+                    probe.module_aliases = file.module_aliases.clone();
                     probe.source_name = file.hir.source_name.clone();
                     if probe.lower_statement(statement).is_err() {
                         continue;
@@ -9522,6 +9813,93 @@ impl Lowerer {
     fn inferred_element_type(&self, object: ValueId) -> Type {
         self.array_element_type(self.value_type(object))
             .unwrap_or(Type::Unknown)
+    }
+
+    /// Render a resolved type with source-level names for diagnostics. Uses
+    /// the identity maps (`identity_types`, `reference_targets`,
+    /// `instance_arguments`, `type_name_by_identity`) and falls back to an
+    /// explicit unresolved marker rather than pretending an unknown identity
+    /// is a known source type.
+    fn describe_type(&self, ty: Type) -> String {
+        match ty {
+            Type::Int => "Int".to_owned(),
+            Type::Float => "Float".to_owned(),
+            Type::Bool => "Bool".to_owned(),
+            Type::String => "String".to_owned(),
+            Type::Void => "Void".to_owned(),
+            Type::Unknown => "unknown".to_owned(),
+            Type::Param(_) => "type parameter".to_owned(),
+            Type::Array(id) => self
+                .type_by_identity(id)
+                .map(|element| format!("[{}]", self.describe_type(element)))
+                .unwrap_or_else(|| "[unresolved]".to_owned()),
+            Type::Reference(id, mutable) => {
+                let target = self
+                    .reference_targets
+                    .get(&id)
+                    .copied()
+                    .or_else(|| self.type_by_identity(id));
+                match target {
+                    Some(target) => {
+                        let rendered = self.describe_type(target);
+                        if mutable {
+                            format!("&mut {rendered}")
+                        } else {
+                            format!("&{rendered}")
+                        }
+                    }
+                    None => "&[unresolved]".to_owned(),
+                }
+            }
+            Type::Optional(id) => self
+                .type_by_identity(id)
+                .map(|argument| format!("Option<{}>", self.describe_type(argument)))
+                .unwrap_or_else(|| "Option<unresolved>".to_owned()),
+            Type::Task(id) => self
+                .type_by_identity(id)
+                .map(|argument| format!("Task<{}>", self.describe_type(argument)))
+                .unwrap_or_else(|| "Task<unresolved>".to_owned()),
+            Type::Channel(id) => self
+                .type_by_identity(id)
+                .map(|argument| format!("Channel<{}>", self.describe_type(argument)))
+                .unwrap_or_else(|| "Channel<unresolved>".to_owned()),
+            Type::Result(ok, error) => {
+                let ok = self
+                    .type_by_identity(ok)
+                    .map(|ty| self.describe_type(ty))
+                    .unwrap_or_else(|| "unresolved".to_owned());
+                let error = self
+                    .type_by_identity(error)
+                    .map(|ty| self.describe_type(ty))
+                    .unwrap_or_else(|| "unresolved".to_owned());
+                format!("Result<{ok}, {error}>")
+            }
+            Type::Map(_) => "Map<...>".to_owned(),
+            Type::Tuple(_) => "tuple".to_owned(),
+            Type::Generic(id) | Type::Struct(id) | Type::Enum(id) | Type::Function(id) => self
+                .type_name_by_identity(id)
+                .unwrap_or_else(|| format!("type#{id:08X}")),
+            Type::ForeignHandle(id) => self
+                .type_name_by_identity(id)
+                .map(|name| format!("{name} handle"))
+                .unwrap_or_else(|| format!("handle#{id:08X}")),
+            Type::Instance(base, fingerprint) => {
+                let base_name = self
+                    .type_name_by_identity(base)
+                    .unwrap_or_else(|| format!("type#{base:08X}"));
+                match self.resolve_instance_arguments(base, fingerprint) {
+                    Some(arguments) => format!(
+                        "{base_name}<{}>",
+                        arguments
+                            .iter()
+                            .map(|argument| self.describe_type(*argument))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    None => format!("{base_name}<unresolved>"),
+                }
+            }
+        }
     }
 
     /// Render a concrete inferred type back into a type annotation that
@@ -9575,7 +9953,7 @@ impl Lowerer {
     fn type_name_by_identity(&self, id: TypeId) -> Option<String> {
         self.type_names
             .iter()
-            .find(|name| stable_type_id(name) == id)
+            .find(|name| nominal_identity(name) == id)
             .cloned()
     }
 }
@@ -9608,7 +9986,7 @@ pub(crate) fn type_from_name_scoped(
     is_declared: &dyn Fn(&str) -> bool,
 ) -> Option<Type> {
     if params.iter().any(|param| param == name) {
-        return Some(Type::Param(stable_type_id(name)));
+        return Some(Type::Param(param_identity(name)));
     }
     match name {
         "Int" => Some(Type::Int),
@@ -9619,7 +9997,7 @@ pub(crate) fn type_from_name_scoped(
         _ => {
             // Imported and own-module types resolve before structural parsing.
             if let Some(qualified) = aliases.get(name) {
-                return Some(Type::Generic(stable_type_id(qualified)));
+                return Some(Type::Generic(nominal_identity(qualified)));
             }
             if let Some(inner) = name.strip_prefix('&') {
                 let (mutable, target) = inner
@@ -9651,7 +10029,16 @@ pub(crate) fn type_from_name_scoped(
                 {
                     return None;
                 }
-                return Some(Type::Tuple(stable_type_id(name)));
+                return Some(Type::Tuple(tuple_identity(name)));
+            }
+            // A plain (non-instantiated) nominal type: bare, imported, or
+            // written as `app::math::Name` / `app.math.Name`.
+            let resolved_name = aliases.get(name).cloned().unwrap_or_else(|| name.to_owned());
+            if aliases.contains_key(name)
+                || is_declared(name)
+                || is_declared(&resolved_name)
+            {
+                return Some(Type::Generic(nominal_identity(&resolved_name)));
             }
             let open = name.find('<')?;
             if !name.ends_with('>') {
@@ -9704,7 +10091,12 @@ pub(crate) fn type_from_name_scoped(
                             tagged_identity(RESULT_ERROR_ID_TAG, arguments[1]),
                         ))
                     }
-                    ("Map", [_, _]) => return Some(Type::Map(argument_fingerprint(&arguments))),
+                    ("Map", [_, _]) => {
+                        return Some(Type::Map(structural_identity(
+                            MAP_ID_TAG,
+                            argument_fingerprint(&arguments),
+                        )))
+                    }
                     // Known containers with the wrong arity are malformed, not
                     // user-defined generic types.
                     (
@@ -9720,7 +10112,7 @@ pub(crate) fn type_from_name_scoped(
                 .cloned()
                 .unwrap_or_else(|| constructor.to_owned());
             Some(Type::Instance(
-                stable_type_id(&qualified),
+                nominal_identity(&qualified),
                 argument_fingerprint(&arguments),
             ))
         }
@@ -9736,6 +10128,17 @@ pub(crate) fn stable_type_id(name: &str) -> TypeId {
 /// The element annotation of an array type written as `[T]`, `Array<T>` or
 /// `List<T>`. Used to register the element identity of an array built from
 /// an annotation (`type_from_name_with` hashes the element's identity).
+/// The single written argument of a one-parameter container annotation.
+fn single_container_argument(annotation: &str) -> Option<&str> {
+    let trimmed = annotation.trim();
+    let open = trimmed.find('<')?;
+    if !trimmed.ends_with('>') {
+        return None;
+    }
+    let arguments = split_type_arguments(&trimmed[open + 1..trimmed.len() - 1]);
+    (arguments.len() == 1).then(|| arguments[0].trim())
+}
+
 fn array_element_annotation(annotation: &str) -> Option<&str> {
     let trimmed = annotation.trim();
     if let Some(inner) = trimmed
@@ -9821,7 +10224,7 @@ fn substitute_erased_type_parameters(ty: Type, bindings: &HashMap<TypeId, (Type,
     let inner = |id: TypeId| {
         bindings
             .get(&id)
-            .map(|(_, written)| stable_type_id(written))
+            .map(|(_, written)| nominal_identity(written))
             .unwrap_or(id)
     };
     match ty {
