@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
     BinaryOperator, Expression, ExpressionKind, MatchBody, Pattern, PatternKind, Program,
@@ -743,17 +743,19 @@ pub fn lower(program: &Program) -> Result<Module, Diagnostic> {
 
 pub fn lower_hir(hir: &crate::hir::HirModule) -> Result<Module, Diagnostic> {
     // Single-file lowering still needs the file's imports so qualified stdlib
-    // calls (`std.math.sqrt`) and selected imports (`from std.strings import …`)
+    // calls (`std.math.sqrt`) and selected imports (`from std.strings import ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦`)
     // resolve; the entry file is the root namespace.
     let imports = crate::project::parse_imports(&hir.program);
     let aliases = crate::project::file_aliases("", &hir.program, &imports);
     let module_aliases = crate::project::file_module_aliases("", &imports);
+    let alias_targets = crate::project::file_alias_targets("", &hir.program, &imports);
     lower_project_files(&[ProjectFile {
         path: String::new(),
         hir: hir.clone(),
         imports,
         aliases,
         module_aliases,
+        alias_targets,
     }])
 }
 
@@ -761,6 +763,7 @@ pub fn lower_hir(hir: &crate::hir::HirModule) -> Result<Module, Diagnostic> {
 /// keeps the root namespace; every other file owns its dotted path.
 pub fn lower_project_files(files: &[ProjectFile]) -> Result<Module, Diagnostic> {
     validate_ownership_declarations(files)?;
+    // Validate canonical type spelling before lowering anything.
     let merged_program = Program {
         statements: files
             .iter()
@@ -768,6 +771,12 @@ pub fn lower_project_files(files: &[ProjectFile]) -> Result<Module, Diagnostic> 
             .collect(),
     };
     validate_type_identity_collisions(&merged_program)?;
+    validate_reserved_type_names(&merged_program)?;
+    let alias_targets = files
+        .iter()
+        .flat_map(|file| file.alias_targets.clone())
+        .collect::<HashMap<_, _>>();
+    let known_modules: HashSet<String> = files.iter().map(|file| file.path.clone()).collect();
     let mut lowerer = Lowerer {
         functions: Vec::new(),
         signatures: files
@@ -784,6 +793,7 @@ pub fn lower_project_files(files: &[ProjectFile]) -> Result<Module, Diagnostic> 
         current_function_return_type: None,
         current_return_types: Vec::new(),
         current_type_parameters: Vec::new(),
+        current_constraints: Vec::new(),
         in_loop: false,
         loop_depth: 0,
         try_stack: Vec::new(),
@@ -797,23 +807,23 @@ pub fn lower_project_files(files: &[ProjectFile]) -> Result<Module, Diagnostic> 
         value_field_types: HashMap::new(),
         instance_arguments: HashMap::new(),
         identity_types: HashMap::new(),
+        map_arguments: HashMap::new(),
         reference_targets: HashMap::new(),
         conditional_counter: 0,
-        program: Program {
-            statements: files
-                .iter()
-                .flat_map(|file| file.hir.program.statements.clone())
-                .collect(),
-        },
+        program: merged_program,
         current_module: String::new(),
         file_imports: Vec::new(),
         type_aliases: HashMap::new(),
         module_aliases: HashMap::new(),
+        alias_targets,
+        known_modules: known_modules.clone(),
+        missing_modules: HashSet::new(),
         pending_type_collision: None,
         async_counter: 0,
         closure_counter: 0,
         externs: HashMap::new(),
         closure_parameters: HashMap::new(),
+        closure_return_types: HashMap::new(),
         borrow_scopes: vec![HashMap::new()],
         binding_states: vec![HashMap::new()],
     };
@@ -838,10 +848,25 @@ pub fn lower_project_files(files: &[ProjectFile]) -> Result<Module, Diagnostic> 
         lowerer.type_aliases = file.aliases.clone();
         lowerer.module_aliases = file.module_aliases.clone();
         lowerer.source_name = file.hir.source_name.clone();
+        let mut missing_modules = HashSet::new();
+        for import in &file.imports {
+            let path = match import {
+                crate::project::ModuleImport::Whole { path, .. }
+                | crate::project::ModuleImport::Selected { path, .. } => path.clone(),
+            };
+            if !known_modules.contains(&path) && !crate::project::is_stdlib_module(&path) {
+                missing_modules.insert(path);
+            }
+        }
+        lowerer.missing_modules = missing_modules;
         for statement in &file.hir.program.statements {
-            lowerer.lower_statement(statement)?;
+            // A diagnostic raised while lowering this file belongs to this
+            // file: the span is an offset into this file's source.
+            lowerer
+                .lower_statement(statement)
+                .map_err(|diagnostic| diagnostic.with_file(file.hir.source_name.clone()))?;
             if let Some(collision) = lowerer.pending_type_collision.take() {
-                return Err(collision);
+                return Err(collision.with_file(file.hir.source_name.clone()));
             }
         }
     }
@@ -1089,7 +1114,7 @@ fn validate_type_identity_collisions(program: &Program) -> Result<(), Diagnostic
                     return Err(Diagnostic::error(
                         "NXL3002",
                         format!(
-                            "type identity collision: '{existing}' and '{name}' hash to the same declaration identity #{id:08X}"
+                            "type identity collision: '{existing}' and '{name}' hash to the same declaration identity"
                         ),
                         statement_span(statement),
                     )
@@ -1106,6 +1131,44 @@ fn validate_type_identity_collisions(program: &Program) -> Result<(), Diagnostic
 
     let mut seen = HashMap::new();
     walk(&program.statements, &mut seen)
+}
+
+/// A user type whose final name segment is a primitive name cannot be
+/// distinguished from the primitive at runtime. Declarations with these
+/// names are rejected rather than silently erasing the distinction.
+fn validate_reserved_type_names(program: &Program) -> Result<(), Diagnostic> {
+    fn is_primitive_segment(name: &str) -> bool {
+        matches!(name, "Int" | "Float" | "Bool" | "String" | "Void")
+    }
+    fn walk(statements: &[Statement]) -> Result<(), Diagnostic> {
+        for statement in statements {
+            let declared = match statement {
+                Statement::TypeDeclaration(declaration) => Some(&declaration.name),
+                Statement::TypeAlias(alias) => Some(&alias.name),
+                Statement::Export(inner) => {
+                    walk(std::slice::from_ref(inner))?;
+                    continue;
+                }
+                _ => continue,
+            };
+            let Some(declared) = declared else {
+                continue;
+            };
+            let final_segment = declared.as_str().rsplit("::").next().unwrap_or(declared);
+            if is_primitive_segment(final_segment) {
+                return Err(Diagnostic::error(
+                    "NXL3003",
+                    format!(
+                        "type '{declared}' uses the name reserved for the primitive {final_segment}; a user type with this name cannot be distinguished at runtime"
+                    ),
+                    statement_span(statement),
+                )
+                .with_help("rename the type (for example, prefix it with the module or an app name)"));
+            }
+        }
+        Ok(())
+    }
+    walk(&program.statements)
 }
 
 fn validate_ownership_declarations(files: &[ProjectFile]) -> Result<(), Diagnostic> {
@@ -1569,8 +1632,8 @@ impl Module {
                     return Err(Diagnostic::error(
                         "NXL3002",
                         format!(
-                            "type identity collision: '{existing}' and '{}' hash to the same declaration identity #{:08X}",
-                            definition.name, definition.id
+                            "type identity collision: '{existing}' and '{}' hash to the same declaration identity",
+                            definition.name
                         ),
                         Span::default(),
                     )
@@ -1618,9 +1681,63 @@ impl Module {
             }
         }
         for function in &self.functions {
-            verify_function(function, &self.signatures, &self.foreign_functions)?;
+            verify_function(
+                function,
+                &self.signatures,
+                &self.foreign_functions,
+                &self.type_definitions,
+            )?;
         }
         Ok(())
+    }
+}
+
+/// Best-effort source-level rendering for the post-lowering verifier. Unlike
+/// `Lowerer::describe_type` there are no identity tables here, so nominal
+/// names come from `type_definitions` and structural arguments that cannot be
+/// inverted are shown as `...`. The goal is to keep a raw `TypeId` out of a
+/// user-facing diagnostic even when verification runs on a hand-built module.
+fn describe_verify_type(ty: Type, definitions: &[TypeDefinition]) -> String {
+    fn render_id(id: TypeId, definitions: &[TypeDefinition]) -> String {
+        if let Some(definition) = definitions.iter().find(|definition| definition.id == id) {
+            return definition.name.clone();
+        }
+        for primitive in [Type::Int, Type::Float, Type::Bool, Type::String, Type::Void] {
+            if type_identity(primitive) == id {
+                return describe_verify_type(primitive, definitions);
+            }
+        }
+        "...".to_owned()
+    }
+    match ty {
+        Type::Int => "Int".to_owned(),
+        Type::Float => "Float".to_owned(),
+        Type::Bool => "Bool".to_owned(),
+        Type::String => "String".to_owned(),
+        Type::Void => "Void".to_owned(),
+        Type::Unknown => "unknown".to_owned(),
+        Type::Param(_) => "type parameter".to_owned(),
+        Type::Array(0) => "[...]".to_owned(),
+        Type::Array(id) => format!("[{}]", render_id(id, definitions)),
+        Type::Reference(id, mutable) => {
+            let prefix = if mutable { "&mut " } else { "&" };
+            format!("{prefix}{}", render_id(id, definitions))
+        }
+        Type::Optional(id) => format!("Option<{}>", render_id(id, definitions)),
+        Type::Task(id) => format!("Task<{}>", render_id(id, definitions)),
+        Type::Channel(id) => format!("Channel<{}>", render_id(id, definitions)),
+        Type::Result(ok, error) => format!(
+            "Result<{}, {}>",
+            render_id(ok, definitions),
+            render_id(error, definitions)
+        ),
+        Type::Map(_) => "Map<...>".to_owned(),
+        Type::Tuple(_) => "tuple".to_owned(),
+        Type::Generic(id) | Type::Struct(id) | Type::Enum(id) | Type::Function(id) => {
+            render_id(id, definitions)
+        }
+        Type::ForeignHandle(id) => format!("{} handle", render_id(id, definitions)),
+        Type::Instance(base, _) => format!("{}<...>", render_id(base, definitions)),
     }
 }
 
@@ -1628,6 +1745,7 @@ fn verify_function(
     function: &Function,
     signatures: &[FunctionSignature],
     foreign_functions: &[ForeignFunction],
+    type_definitions: &[TypeDefinition],
 ) -> Result<(), Diagnostic> {
     if function.basic_blocks.is_empty() {
         return Err(Diagnostic::error(
@@ -1913,8 +2031,10 @@ fn verify_function(
                         return Err(Diagnostic::error(
                             "NXL3001",
                             format!(
-                                "function '{}' returns {actual:?}, expected {:?}",
-                                function.name, function.return_type
+                                "function '{}' returns {}, expected {}",
+                                function.name,
+                                describe_verify_type(actual, type_definitions),
+                                describe_verify_type(function.return_type, type_definitions)
                             ),
                             terminator_span,
                         ));
@@ -1923,8 +2043,9 @@ fn verify_function(
                     return Err(Diagnostic::error(
                         "NXL3001",
                         format!(
-                            "function '{}' has a value-less return for {:?}",
-                            function.name, function.return_type
+                            "function '{}' has a value-less return for {}",
+                            function.name,
+                            describe_verify_type(function.return_type, type_definitions)
                         ),
                         terminator_span,
                     ));
@@ -1976,7 +2097,13 @@ fn verify_function(
         }
     }
 
-    verify_instruction_types(function, signatures, foreign_functions, &value_types)?;
+    verify_instruction_types(
+        function,
+        signatures,
+        foreign_functions,
+        &value_types,
+        type_definitions,
+    )?;
     Ok(())
 }
 
@@ -2097,11 +2224,35 @@ fn compute_dominators(
     dominators
 }
 
+/// Whether a call target names something the module can actually call: a
+/// declared function (including a method), a foreign ABI entry, a
+/// standard-library builtin, or one of the compiler's own builtins.
+fn is_known_callee(
+    callee: &str,
+    signatures: &[FunctionSignature],
+    foreign_functions: &[ForeignFunction],
+) -> bool {
+    if signatures.iter().any(|signature| signature.name == callee) {
+        return true;
+    }
+    if foreign_functions
+        .iter()
+        .any(|signature| signature.name == callee)
+    {
+        return true;
+    }
+    if crate::stdlib::builtin(callee).is_some() {
+        return true;
+    }
+    builtin_arity(callee).is_some()
+}
+
 fn verify_instruction_types(
     function: &Function,
     signatures: &[FunctionSignature],
     foreign_functions: &[ForeignFunction],
     types: &std::collections::HashMap<ValueId, Type>,
+    type_definitions: &[TypeDefinition],
 ) -> Result<(), Diagnostic> {
     for block in &function.basic_blocks {
         // Nested try regions are checked as if their instructions appeared
@@ -2139,8 +2290,9 @@ fn verify_instruction_types(
                         }
                         _ => {
                             return Err(mismatch(format!(
-                                "unary operation {:?} is invalid for {operand_type:?}",
-                                operator
+                                "unary operation {:?} is invalid for {}",
+                                operator,
+                                describe_verify_type(operand_type, type_definitions)
                             )))
                         }
                     };
@@ -2169,7 +2321,9 @@ fn verify_instruction_types(
                         && !is_dynamic(right_ty)
                     {
                         return Err(mismatch(format!(
-                            "binary operands have incompatible types {left_ty:?} and {right_ty:?}"
+                            "binary operands have incompatible types {} and {}",
+                            describe_verify_type(left_ty, type_definitions),
+                            describe_verify_type(right_ty, type_definitions)
                         )));
                     }
                     let boolean_result = matches!(
@@ -2203,7 +2357,9 @@ fn verify_instruction_types(
                     };
                     if !types_compatible(*ty, expected) {
                         return Err(mismatch(format!(
-                            "constant value has type {ty:?}, expected {expected:?}"
+                            "constant value has type {}, expected {}",
+                            describe_verify_type(*ty, type_definitions),
+                            describe_verify_type(expected, type_definitions)
                         )));
                     }
                 }
@@ -2233,7 +2389,8 @@ fn verify_instruction_types(
                     }
                     if !matches!(index_type, Type::Int | Type::Unknown) {
                         return Err(mismatch(format!(
-                            "iterator index must be Int, found {index_type:?}"
+                            "iterator index must be Int, found {}",
+                            describe_verify_type(index_type, type_definitions)
                         )));
                     }
                     let has_next_type = types.get(has_next).copied().unwrap_or(Type::Unknown);
@@ -2256,12 +2413,14 @@ fn verify_instruction_types(
                     let index_type = types.get(index).copied().unwrap_or(Type::Unknown);
                     if !matches!(object_type, Type::Array(_) | Type::Unknown) {
                         return Err(mismatch(format!(
-                            "index read requires an array value, found {object_type:?}"
+                            "index read requires an array value, found {}",
+                            describe_verify_type(object_type, type_definitions)
                         )));
                     }
                     if !matches!(index_type, Type::Int | Type::Unknown) {
                         return Err(mismatch(format!(
-                            "array index must be Int, found {index_type:?}"
+                            "array index must be Int, found {}",
+                            describe_verify_type(index_type, type_definitions)
                         )));
                     }
                     if *ty == Type::Void {
@@ -2281,12 +2440,14 @@ fn verify_instruction_types(
                     let value_type = types.get(value).copied().unwrap_or(Type::Unknown);
                     if !matches!(object_type, Type::Array(_) | Type::Unknown) {
                         return Err(mismatch(format!(
-                            "index write requires an array value, found {object_type:?}"
+                            "index write requires an array value, found {}",
+                            describe_verify_type(object_type, type_definitions)
                         )));
                     }
                     if !matches!(index_type, Type::Int | Type::Unknown) {
                         return Err(mismatch(format!(
-                            "array index must be Int, found {index_type:?}"
+                            "array index must be Int, found {}",
+                            describe_verify_type(index_type, type_definitions)
                         )));
                     }
                     if value_type == Type::Void {
@@ -2308,7 +2469,8 @@ fn verify_instruction_types(
                     }
                     if matches!(ty, Type::Reference(..) | Type::Void) {
                         return Err(mismatch(format!(
-                            "struct construction cannot produce {ty:?}"
+                            "struct construction cannot produce {}",
+                            describe_verify_type(*ty, type_definitions)
                         )));
                     }
                     let mut seen = std::collections::HashSet::new();
@@ -2366,7 +2528,10 @@ fn verify_instruction_types(
                         ));
                     }
                     if matches!(ty, Type::Reference(..) | Type::Void) {
-                        return Err(mismatch(format!("enum construction cannot produce {ty:?}")));
+                        return Err(mismatch(format!(
+                            "enum construction cannot produce {}",
+                            describe_verify_type(*ty, type_definitions)
+                        )));
                     }
                     for argument in arguments {
                         if types.get(argument).copied().unwrap_or(Type::Unknown) == Type::Void {
@@ -2387,7 +2552,8 @@ fn verify_instruction_types(
                     let index_type = types.get(index).copied().unwrap_or(Type::Unknown);
                     if !matches!(index_type, Type::Int | Type::Unknown) {
                         return Err(mismatch(format!(
-                            "pattern index must be Int, found {index_type:?}"
+                            "pattern index must be Int, found {}",
+                            describe_verify_type(index_type, type_definitions)
                         )));
                     }
                 }
@@ -2407,7 +2573,8 @@ fn verify_instruction_types(
                     if method.is_empty() {
                         return Err(mismatch("method call has an empty method name".to_owned()));
                     }
-                    if types.get(receiver).copied().unwrap_or(Type::Unknown) == Type::Void {
+                    let receiver_type = types.get(receiver).copied().unwrap_or(Type::Unknown);
+                    if receiver_type == Type::Void {
                         return Err(mismatch("method call receiver cannot be Void".to_owned()));
                     }
                     for argument in arguments {
@@ -2415,6 +2582,11 @@ fn verify_instruction_types(
                             return Err(mismatch("method argument cannot be Void".to_owned()));
                         }
                     }
+                    // A method the receiver's type does not declare is *not*
+                    // rejected here: NXL defines an unknown method as a
+                    // catchable runtime error (`unknown method 'm' on type
+                    // 'T'`), so that boundary stays with the runtime and the
+                    // verifier only checks the call's shape.
                 }
                 Instruction::MakeClosure { callee, .. } => {
                     if callee.is_empty() {
@@ -2495,7 +2667,8 @@ fn verify_instruction_types(
                     let task_type = types.get(task).copied().unwrap_or(Type::Unknown);
                     if !matches!(task_type, Type::Task(_) | Type::Unknown) {
                         return Err(mismatch(format!(
-                            "cancellation requires a task value, found {task_type:?}"
+                            "cancellation requires a task value, found {}",
+                            describe_verify_type(task_type, type_definitions)
                         )));
                     }
                 }
@@ -2511,19 +2684,33 @@ fn verify_instruction_types(
                     let condition_type = types.get(condition).copied().unwrap_or(Type::Unknown);
                     if !matches!(condition_type, Type::Bool | Type::Unknown) {
                         return Err(mismatch(format!(
-                            "if condition must be Bool, found {condition_type:?}"
+                            "if condition must be Bool, found {}",
+                            describe_verify_type(condition_type, type_definitions)
                         )));
                     }
                 }
                 Instruction::Loop {
                     condition: Some(condition),
+                    condition_instructions,
                     ..
                 } => {
                     let condition_type = types.get(condition).copied().unwrap_or(Type::Unknown);
                     if !matches!(condition_type, Type::Bool | Type::Unknown) {
                         return Err(mismatch(format!(
-                            "loop condition must be Bool, found {condition_type:?}"
+                            "loop condition must be Bool, found {}",
+                            describe_verify_type(condition_type, type_definitions)
                         )));
+                    }
+                    // The loop's condition is produced by the loop's own
+                    // condition instructions, so it must come from there and
+                    // not from the enclosing block.
+                    let produced = condition_instructions
+                        .iter()
+                        .any(|instruction| instruction_results(instruction).contains(condition));
+                    if !produced {
+                        return Err(mismatch(
+                            "loop condition is not produced by the loop".to_owned(),
+                        ));
                     }
                 }
                 Instruction::Loop {
@@ -2534,16 +2721,17 @@ fn verify_instruction_types(
                         let actual = types.get(value).copied().unwrap_or(Type::Unknown);
                         if !types_compatible(actual, function.return_type) {
                             return Err(mismatch(format!(
-                                "return value has type {actual:?}, expected {:?}",
-                                function.return_type
+                                "return value has type {}, expected {}",
+                                describe_verify_type(actual, type_definitions),
+                                describe_verify_type(function.return_type, type_definitions)
                             )));
                         }
                     }
                     None => {
                         if !matches!(function.return_type, Type::Void | Type::Unknown) {
                             return Err(mismatch(format!(
-                                "value-less return in a function returning {:?}",
-                                function.return_type
+                                "value-less return in a function returning {}",
+                                describe_verify_type(function.return_type, type_definitions)
                             )));
                         }
                     }
@@ -2580,7 +2768,9 @@ fn verify_instruction_types(
                                 // rejected every call passing an array literal.
                                 if !types_compatible(actual, *expected) {
                                     return Err(mismatch(format!(
-                                        "call argument has type {actual:?}, expected {expected:?}"
+                                        "call argument has type {}, expected {}",
+                                        describe_verify_type(actual, type_definitions),
+                                        describe_verify_type(*expected, type_definitions)
                                     )));
                                 }
                             }
@@ -2605,6 +2795,15 @@ fn verify_instruction_types(
                             )));
                         }
                     }
+                    // A cross-function reference must name a function the
+                    // module knows: a declared function, a foreign ABI entry,
+                    // or a standard-library builtin. A call to nothing is
+                    // malformed NIR, not a runtime question.
+                    if !is_known_callee(callee, signatures, foreign_functions) {
+                        return Err(mismatch(format!(
+                            "call to '{callee}' does not name a known function"
+                        )));
+                    }
                 }
                 Instruction::ForeignCall {
                     callee,
@@ -2622,7 +2821,10 @@ fn verify_instruction_types(
                     // Any value type may be placed in a borrow cell; only a
                     // reference-to-reference would be meaningless here.
                     if matches!(ty, Type::Reference(..)) {
-                        return Err(mismatch(format!("cannot allocate value of type {ty:?}")));
+                        return Err(mismatch(format!(
+                            "cannot allocate value of type {}",
+                            describe_verify_type(*ty, type_definitions)
+                        )));
                     }
                 }
                 Instruction::LoadMemory { pointer, ty, .. } => {
@@ -2769,37 +2971,110 @@ fn verify_instruction_types(
                         ));
                     }
                 }
-                _ => {}
+                Instruction::Parameter { index, ty, .. } => {
+                    // The parameter's declared type must match the function
+                    // signature it belongs to.
+                    let expected = function.parameters.get(*index).map(|(_, ty)| *ty);
+                    if let Some(expected) = expected {
+                        if !types_compatible(*ty, expected) {
+                            return Err(mismatch(format!(
+                                "parameter {} has type {}, expected {}",
+                                index,
+                                describe_verify_type(*ty, type_definitions),
+                                describe_verify_type(expected, type_definitions)
+                            )));
+                        }
+                    }
+                }
+                Instruction::AwaitTask { result, task, .. } => {
+                    // The awaited value must be a task. The *result* of the
+                    // await is dynamic in the IR (the task's payload type is
+                    // not carried), so only the task itself is checked.
+                    let task_type = types.get(task).copied().unwrap_or(Type::Unknown);
+                    if task_type == Type::Void {
+                        return Err(mismatch("await requires a task value".to_owned()));
+                    }
+                    let _ = result;
+                }
+                Instruction::Catch { result, .. } => {
+                    // The caught value is dynamic: the runtime decides which
+                    // exception it is.
+                    let _ = result;
+                }
+                Instruction::Try { tmp, .. } => {
+                    // The in-flight exception slot is dynamic for the same
+                    // reason.
+                    let _ = tmp;
+                }
+                // Instructions with no type contract of their own: the
+                // handlers and the control-flow markers.
+                Instruction::Break { .. }
+                | Instruction::Continue { .. }
+                | Instruction::PushHandler { .. }
+                | Instruction::PopHandler { .. } => {}
             }
         }
     }
     Ok(())
 }
 
-/// Expand nested `try` regions into execution order for verification.
-/// The `Try` itself is also emitted (it matches no check arm).
+/// Expand nested regions into execution order for verification.
+///
+/// A nested region holds its own instructions, and those instructions are
+/// real NIR: they define and use values like any other. Flattening them into
+/// the enclosing block's order is what lets the verifier see them at all
+/// (Module 3.1, B1). The order follows execution: a branch's arms, a loop's
+/// condition and body, a `try`'s body, catches and finally.
 fn push_flattened<'a>(instruction: &'a Instruction, out: &mut Vec<&'a Instruction>) {
     out.push(instruction);
-    if let Instruction::Try {
-        body,
-        catches,
-        finally,
-        ..
-    } = instruction
-    {
-        for instr in body {
-            push_flattened(instr, out);
+    match instruction {
+        Instruction::Try {
+            body,
+            catches,
+            finally,
+            ..
+        } => {
+            for instr in body {
+                push_flattened(instr, out);
+            }
+            for catch in catches {
+                for instr in &catch.body {
+                    push_flattened(instr, out);
+                }
+            }
+            if let Some(fin) = finally {
+                for instr in fin {
+                    push_flattened(instr, out);
+                }
+            }
         }
-        for catch in catches {
-            for instr in &catch.body {
+        Instruction::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            for instr in then_branch {
+                push_flattened(instr, out);
+            }
+            if let Some(else_branch) = else_branch {
+                for instr in else_branch {
+                    push_flattened(instr, out);
+                }
+            }
+        }
+        Instruction::Loop {
+            condition_instructions,
+            body,
+            ..
+        } => {
+            for instr in condition_instructions {
+                push_flattened(instr, out);
+            }
+            for instr in body {
                 push_flattened(instr, out);
             }
         }
-        if let Some(fin) = finally {
-            for instr in fin {
-                push_flattened(instr, out);
-            }
-        }
+        _ => {}
     }
 }
 
@@ -2840,6 +3115,10 @@ fn unify_inferred_types(left: Type, right: Type) -> Result<Type, ()> {
         (Type::Array(0), Type::Array(other)) | (Type::Array(other), Type::Array(0)) => {
             Ok(Type::Array(other))
         }
+        // `Map(0)` is the wildcard for a map whose value type is not yet
+        // known (an empty literal or an untyped `empty_map()`), exactly as
+        // `Array(0)` is for lists.
+        (Type::Map(0), Type::Map(other)) | (Type::Map(other), Type::Map(0)) => Ok(Type::Map(other)),
         (Type::Generic(base), Type::Instance(instance, _))
         | (Type::Instance(instance, _), Type::Generic(base))
             if base == instance =>
@@ -2909,6 +3188,16 @@ fn types_compatible(actual: Type, expected: Type) -> bool {
                 (actual, expected),
                 (Type::Array(0), _) | (_, Type::Array(0))
             )
+        }
+        // A map wildcard (`Map(0)`) accepts any map type and vice versa.
+        (Type::Map(_), Type::Map(_)) => {
+            matches!((actual, expected), (Type::Map(0), _) | (_, Type::Map(0)))
+        }
+        // A reference is compatible with a reference to the same target type:
+        // mutability is a borrow-level property (checked by the borrow rules),
+        // not part of the type, so `&mut T` fits a `&T` slot.
+        (Type::Reference(actual_target, _), Type::Reference(expected_target, _)) => {
+            actual_target == expected_target
         }
         // An uninstantiated generic (`Box`) accepts any instantiation of the
         // same base type (`Box<Int>`), and vice versa.
@@ -2994,6 +3283,13 @@ fn array_identity_from_id(element: TypeId) -> TypeId {
     structural_identity(ARRAY_ID_TAG, element)
 }
 
+/// The identity of a map type over a String key and the given value type.
+/// Mirrors the `Map<K, V>` annotation path so an inferred map literal and a
+/// written `Map<String, V>` share one identity.
+fn map_identity(key: Type, value: Type) -> TypeId {
+    structural_identity(MAP_ID_TAG, argument_fingerprint(&[key, value]))
+}
+
 /// Tuple identities remain annotation-derived: tuple values are not supported
 /// at runtime, so the written element list is a stable discriminator.
 fn tuple_identity(name: &str) -> TypeId {
@@ -3020,14 +3316,16 @@ fn type_identity(ty: Type) -> TypeId {
         | Type::Param(id)
         | Type::Function(id)
         | Type::ForeignHandle(id) => id,
-        Type::Result(ok, error) => {
-            structural_identity(RESULT_ID_TAG, ok ^ error.rotate_left(1))
-        }
+        Type::Result(ok, error) => structural_identity(RESULT_ID_TAG, ok ^ error.rotate_left(1)),
         Type::Instance(base, arguments) => mix_type_id(base, arguments),
         Type::Unknown => 0,
     }
 }
 
+/// The values an instruction defines.
+///
+/// Every instruction variant is listed: a new one must say what it defines,
+/// so the verifier can never silently ignore it (Module 3.1, B1).
 fn instruction_results(instruction: &Instruction) -> Vec<ValueId> {
     match instruction {
         Instruction::Parameter { result, .. }
@@ -3073,7 +3371,24 @@ fn instruction_results(instruction: &Instruction) -> Vec<ValueId> {
         // Nested regions are visited separately through flattened walks;
         // only the exception slot is reported here.
         Instruction::Try { tmp, .. } => vec![*tmp],
-        _ => Vec::new(),
+        // Instructions that define no value: they bind, store, dispatch or
+        // change control flow.
+        Instruction::Store { .. }
+        | Instruction::StoreMemory { .. }
+        | Instruction::Drop { .. }
+        | Instruction::ChannelSend { .. }
+        | Instruction::ActorDispatch { .. }
+        | Instruction::CancelTask { .. }
+        | Instruction::ChannelClose { .. }
+        | Instruction::Assign { .. }
+        | Instruction::If { .. }
+        | Instruction::Loop { .. }
+        | Instruction::Break { .. }
+        | Instruction::Continue { .. }
+        | Instruction::Return { .. }
+        | Instruction::Throw { .. }
+        | Instruction::PushHandler { .. }
+        | Instruction::PopHandler { .. } => Vec::new(),
     }
 }
 
@@ -3136,7 +3451,23 @@ fn instruction_value_types(instruction: &Instruction) -> Vec<(ValueId, Type)> {
         }
         Instruction::Catch { result, .. } => vec![(*result, Type::Unknown)],
         Instruction::Try { tmp, .. } => vec![(*tmp, Type::Unknown)],
-        _ => Vec::new(),
+        // Instructions that define no value carry no result type either.
+        Instruction::Store { .. }
+        | Instruction::StoreMemory { .. }
+        | Instruction::Drop { .. }
+        | Instruction::ChannelSend { .. }
+        | Instruction::ActorDispatch { .. }
+        | Instruction::CancelTask { .. }
+        | Instruction::ChannelClose { .. }
+        | Instruction::Assign { .. }
+        | Instruction::If { .. }
+        | Instruction::Loop { .. }
+        | Instruction::Break { .. }
+        | Instruction::Continue { .. }
+        | Instruction::Return { .. }
+        | Instruction::Throw { .. }
+        | Instruction::PushHandler { .. }
+        | Instruction::PopHandler { .. } => Vec::new(),
     }
 }
 
@@ -3214,9 +3545,27 @@ fn instruction_operands(instruction: &Instruction) -> Vec<ValueId> {
         Instruction::ToString { value, .. }
         | Instruction::TypeName { value, .. }
         | Instruction::Throw { value, .. } => vec![*value],
-        // Nested regions are visited separately through flattened walks.
-        Instruction::Try { .. } => Vec::new(),
-        _ => Vec::new(),
+        // Nested regions are visited separately through flattened walks, but the
+        // region instruction itself still has operands: the condition of a
+        // nested branch and the value of a nested return are real uses, and
+        // the verifier checks that they are defined where they are read.
+        Instruction::If { condition, .. } => vec![*condition],
+        Instruction::Return { value, .. } => value.iter().copied().collect(),
+        // A loop's condition is produced by the loop's own condition
+        // instructions, so it is defined *inside* the loop region rather than
+        // before it: it is not an enclosing use.
+        Instruction::Loop { .. }
+        | Instruction::Try { .. }
+        | Instruction::Parameter { .. }
+        | Instruction::Constant { .. }
+        | Instruction::Load { .. }
+        | Instruction::ChannelNew { .. }
+        | Instruction::Allocate { .. }
+        | Instruction::Break { .. }
+        | Instruction::Continue { .. }
+        | Instruction::Catch { .. }
+        | Instruction::PushHandler { .. }
+        | Instruction::PopHandler { .. } => Vec::new(),
     }
 }
 
@@ -3306,6 +3655,10 @@ struct Lowerer {
     /// resolve generic-body annotations and to reject non-concrete explicit
     /// type arguments with a clear diagnostic.
     current_type_parameters: Vec<String>,
+    /// The `where` constraints of the function body currently being lowered.
+    /// A generic call that passes an erased type parameter on to another
+    /// generic function needs the bound to be declared here.
+    current_constraints: Vec<crate::ast::GenericConstraint>,
     in_loop: bool,
     loop_depth: u32,
     /// Stack of loop depths captured at each lexically enclosing `try`.
@@ -3323,6 +3676,11 @@ struct Lowerer {
     instance_arguments: HashMap<(TypeId, TypeId), Vec<Type>>,
     /// Concrete types behind `Type::Array`/`Type::Tuple` element ids.
     identity_types: HashMap<TypeId, Type>,
+    /// Concrete key/value types behind each `Type::Map` identity. A map id is
+    /// a fingerprint, so it cannot be reversed without this side table.
+    /// Maps are String-keyed, but the key is recorded explicitly so
+    /// diagnostics and annotations render the full type.
+    map_arguments: HashMap<TypeId, (Type, Type)>,
     /// Targets of reference identities. Kept separately from
     /// `identity_types` because an array's identity also maps to its element
     /// type there, so `&[Int]` and `Array<Int>` cannot share one entry.
@@ -3335,6 +3693,13 @@ struct Lowerer {
     current_module: String,
     /// Module-alias and full-path rewrites for qualified type names.
     module_aliases: HashMap<String, String>,
+    /// Type alias targets (`UserId -> Int`) so aliases are transparent at
+    /// type-checking time, including inside generic arguments.
+    alias_targets: HashMap<String, (Vec<String>, String)>,
+    /// Module paths actually loaded for this project. A use of a missing
+    /// module is tolerated until this point, then diagnosed with a hint about
+    /// the missing file.
+    known_modules: HashSet<String>,
     /// A generic-instance fingerprint collision detected while lowering.
     /// Lowering stops with this deterministic diagnostic rather than silently
     /// reusing another instantiation's argument list.
@@ -3345,6 +3710,9 @@ struct Lowerer {
     closure_counter: u32,
     /// Import statements of the file currently being lowered.
     file_imports: Vec<crate::project::ModuleImport>,
+    /// Module paths imported by the file being lowered but not present on
+    /// disk; used to point type errors at the missing module file.
+    missing_modules: HashSet<String>,
     /// Bare-to-qualified type names for the current file (own types plus
     /// selected imports), used when resolving generic annotations.
     type_aliases: HashMap<String, String>,
@@ -3354,6 +3722,10 @@ struct Lowerer {
     /// result. `CallIndirect` has no callee name, so this is the only way to
     /// see a closure's declared parameters at its call site.
     closure_parameters: HashMap<ValueId, Vec<Type>>,
+    /// Return type of each closure *value*, keyed by the `MakeClosure` result.
+    /// A call through a closure value knows the declared result type, so the
+    /// call is not silently dynamic.
+    closure_return_types: HashMap<ValueId, Type>,
     /// Lexical borrow state: for each scope, the owner bindings currently
     /// borrowed, the kind of borrow, and the scope that declared the owner.
     /// The owner scope distinguishes shadowed bindings with the same name.
@@ -3372,6 +3744,10 @@ struct BindingState {
     reference: Option<(Type, bool)>,
     /// Explicitly moved out and not reassigned since.
     moved: bool,
+    /// The type the binding was declared with: the written annotation when
+    /// there is one, otherwise the type inferred from the initialiser. A
+    /// later assignment must stay compatible with it.
+    declared_type: Option<Type>,
 }
 
 /// The kind of an active borrow.
@@ -3396,6 +3772,9 @@ pub struct ProjectFile {
     pub imports: Vec<crate::project::ModuleImport>,
     pub aliases: HashMap<String, String>,
     pub module_aliases: HashMap<String, String>,
+    /// Type-alias targets declared in this file, keyed by canonical name and
+    /// canonicalized into the declaring file's namespace.
+    pub alias_targets: HashMap<String, (Vec<String>, String)>,
 }
 
 /// Short display name for diagnostics (`app::models#User` -> `User`).
@@ -3433,6 +3812,31 @@ fn find_enum_variant(program: &Program, variant: &str) -> Vec<(String, Vec<Strin
     }
     walk(&program.statements, variant, &mut out);
     out
+}
+
+/// The number of type parameters declared by the named type or alias in the
+/// merged program, if declared there.
+fn declared_type_arity(program: &Program, name: &str) -> Option<usize> {
+    fn walk(statements: &[Statement], name: &str) -> Option<usize> {
+        for statement in statements {
+            match statement {
+                Statement::TypeDeclaration(declaration) if declaration.name == name => {
+                    return Some(declaration.type_parameters.len());
+                }
+                Statement::TypeAlias(alias) if alias.name == name => {
+                    return Some(alias.type_parameters.len());
+                }
+                Statement::Export(inner) => {
+                    if let Some(found) = walk(std::slice::from_ref(inner), name) {
+                        return Some(found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    walk(&program.statements, name)
 }
 
 fn find_type_declaration<'a>(
@@ -3556,12 +3960,18 @@ impl Lowerer {
                 ) =>
             {
                 // Register signatures first so methods can mutually recurse.
-                self.register_methods_for(
-                    &declaration.name,
-                    &declaration.methods,
-                    declaration.span,
-                )?;
-                for method in &declaration.methods {
+                let methods = declaration
+                    .methods
+                    .iter()
+                    .map(|method| {
+                        self.method_with_inherited_type_parameters(
+                            method,
+                            &declaration.type_parameters,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                self.register_methods_for(&declaration.name, &methods, declaration.span)?;
+                for method in &methods {
                     let method_name = method.name.clone().unwrap_or_default();
                     let mut owned = method.clone();
                     owned.name = Some(format!("{}#{}", declaration.name, method_name));
@@ -3637,12 +4047,101 @@ impl Lowerer {
                         }
                     }
                 }
-                self.register_methods_for(
-                    &implementation.target,
-                    &implementation.methods,
-                    implementation.span,
-                )?;
-                for method in &implementation.methods {
+                // `impl Box<T>` declares type parameters; `impl Greeter for
+                // Box<Int>` names an instantiation. A name the program already
+                // knows is an instantiation argument, every other name is a
+                // type parameter of the impl.
+                let (trait_arguments, trait_parameters) =
+                    self.split_impl_type_parameters(&implementation.trait_type_list);
+                let (target_arguments, target_parameters) =
+                    self.split_impl_type_parameters(&implementation.target_type_list);
+                // Both sets are in scope for the impl's methods; a name
+                // declared twice (by the trait and by the target) is one
+                // parameter.
+                let mut type_parameters = Vec::new();
+                for parameter in trait_parameters.iter().chain(target_parameters.iter()) {
+                    if !type_parameters.contains(parameter) {
+                        type_parameters.push(parameter.clone());
+                    }
+                }
+                if let Some(trait_name) = &implementation.trait_name {
+                    let contract_arity = find_type_declaration(&self.program, trait_name)
+                        .map(|declaration| declaration.type_parameters.len())
+                        .unwrap_or(0);
+                    if !trait_arguments.is_empty() && contract_arity == 0 {
+                        return Err(Diagnostic::error(
+                            "NXL2001",
+                            format!("type '{}' is not generic", short_name(trait_name)),
+                            implementation.span,
+                        ));
+                    }
+                    if !trait_arguments.is_empty() && trait_arguments.len() != contract_arity {
+                        return Err(Diagnostic::error(
+                            "NXL2001",
+                            format!(
+                                "type '{}' expects {contract_arity} type argument(s), found {}",
+                                short_name(trait_name),
+                                trait_arguments.len()
+                            ),
+                            implementation.span,
+                        ));
+                    }
+                    if !trait_parameters.is_empty() && trait_parameters.len() != contract_arity {
+                        return Err(Diagnostic::error(
+                            "NXL2001",
+                            format!(
+                                "impl for '{}' declares {} type parameter(s), but the trait declares {contract_arity}",
+                                short_name(trait_name),
+                                trait_parameters.len()
+                            ),
+                            implementation.span,
+                        ));
+                    }
+                }
+                let declared = find_type_declaration(&self.program, &implementation.target)
+                    .map(|declaration| declaration.type_parameters.len())
+                    .unwrap_or(0);
+                if !target_arguments.is_empty() && declared == 0 {
+                    return Err(Diagnostic::error(
+                        "NXL2001",
+                        format!(
+                            "type '{}' is not generic",
+                            short_name(&implementation.target)
+                        ),
+                        implementation.span,
+                    ));
+                }
+                if !target_arguments.is_empty() && target_arguments.len() != declared {
+                    return Err(Diagnostic::error(
+                        "NXL2001",
+                        format!(
+                            "type '{}' expects {declared} type argument(s), found {}",
+                            short_name(&implementation.target),
+                            target_arguments.len()
+                        ),
+                        implementation.span,
+                    ));
+                }
+                if !target_parameters.is_empty() && target_parameters.len() != declared {
+                    return Err(Diagnostic::error(
+                        "NXL2001",
+                        format!(
+                            "impl for '{}' declares {} type parameter(s), but the type declares {declared}",
+                            short_name(&implementation.target),
+                            target_parameters.len()
+                        ),
+                        implementation.span,
+                    ));
+                }
+                let methods = implementation
+                    .methods
+                    .iter()
+                    .map(|method| {
+                        self.method_with_inherited_type_parameters(method, &type_parameters)
+                    })
+                    .collect::<Vec<_>>();
+                self.register_methods_for(&implementation.target, &methods, implementation.span)?;
+                for method in &methods {
                     let method_name = method.name.clone().unwrap_or_default();
                     let mut owned = method.clone();
                     owned.name = Some(format!("{}#{}", implementation.target, method_name));
@@ -3666,6 +4165,7 @@ impl Lowerer {
             Statement::Let {
                 name,
                 annotation,
+                annotation_span,
                 is_const: _,
                 is_mut,
                 value,
@@ -3695,13 +4195,16 @@ impl Lowerer {
                 }
                 if let Some(annotation) = annotation {
                     let actual = self.value_type(value_id);
+                    // A diagnostic about the annotation points at the
+                    // annotation itself when its span is known.
+                    let annotation_span = annotation_span.unwrap_or(*span);
                     let Some(expected) = self.resolve_type(annotation) else {
-                        return Err(Diagnostic::error(
-                            "NXL2004",
-                            format!("unknown type '{annotation}'"),
-                            *span,
-                        ));
+                        return Err(self.unknown_type_diagnostic(annotation, annotation_span));
                     };
+                    // Record the written argument list before rendering a
+                    // mismatch, otherwise `Box<Int>` has no reverse mapping
+                    // from its fingerprint and prints as `Box<unresolved>`.
+                    self.register_annotation_type(annotation, expected);
                     if !types_compatible(actual, expected) {
                         return Err(Diagnostic::error(
                             "NXL2001",
@@ -3710,7 +4213,7 @@ impl Lowerer {
                                 self.describe_type(expected),
                                 self.describe_type(actual)
                             ),
-                            *span,
+                            annotation_span,
                         ));
                     }
                 }
@@ -3738,6 +4241,11 @@ impl Lowerer {
                     },
                     None => self.value_type(value_id),
                 };
+                // The binding keeps its declared type: a later assignment has
+                // to stay compatible with it.
+                if let Some(state) = self.binding_state_mut(name) {
+                    state.declared_type = Some(declared_type);
+                }
                 if let Type::Reference(target, mutable) = declared_type {
                     match self.value_type(value_id) {
                         Type::Reference(value_target, value_mutable) => {
@@ -3766,7 +4274,8 @@ impl Lowerer {
                             return Err(Diagnostic::error(
                                 "NXL2001",
                                 format!(
-                                    "binding '{name}' is declared as a reference but is initialised with {other:?}"
+                                    "binding '{name}' is declared as a reference but is initialised with {}",
+                                    self.describe_type(other)
                                 ),
                                 *span,
                             ));
@@ -3804,6 +4313,9 @@ impl Lowerer {
                 }
                 self.function_has_return = true;
 
+                // A diagnostic about the returned value points at the value
+                // itself, not at the whole statement.
+                let value_span = value.as_ref().map(|value| value.span).unwrap_or(*span);
                 let value = value
                     .as_ref()
                     .map(|value| self.expression(value))
@@ -3837,7 +4349,8 @@ impl Lowerer {
                             return Err(Diagnostic::error(
                                 "NXL2001",
                                 format!(
-                                    "missing return value for function declared to return {expected_return_type:?}"
+                                    "missing return value for function declared to return {}",
+                                    self.describe_type(expected_return_type)
                                 ),
                                 *span,
                             ));
@@ -3859,7 +4372,7 @@ impl Lowerer {
                                         self.describe_type(actual),
                                         self.describe_type(expected)
                                     ),
-                                    *span,
+                                    value_span,
                                 ));
                             }
                             self.instructions.push(Instruction::Return {
@@ -3897,7 +4410,10 @@ impl Lowerer {
                 if condition_type != Type::Bool && !is_dynamic(condition_type) {
                     return Err(Diagnostic::error(
                         "NXL2001",
-                        format!("if condition has type {condition_type:?}, expected Bool"),
+                        format!(
+                            "if condition has type {}, expected Bool",
+                            self.describe_type(condition_type)
+                        ),
                         *span,
                     ));
                 }
@@ -4036,6 +4552,7 @@ impl Lowerer {
                 let saved_values = std::mem::take(&mut self.values);
                 let saved_mutability = std::mem::take(&mut self.mutability);
                 let saved_function_has_return = self.function_has_return;
+                let saved_in_function = self.in_function;
                 let saved_value_types = std::mem::take(&mut self.value_types);
                 let saved_return_types =
                     std::mem::replace(&mut self.current_return_types, Vec::new());
@@ -4047,6 +4564,8 @@ impl Lowerer {
                     &mut self.current_type_parameters,
                     function.type_parameters.clone(),
                 );
+                let saved_constraints =
+                    std::mem::replace(&mut self.current_constraints, function.constraints.clone());
                 // A nested function body is a fresh control-flow region: handler
                 // boundaries and loop nesting of the enclosing scope do not apply.
                 self.loop_depth = 0;
@@ -4156,7 +4675,8 @@ impl Lowerer {
                     return Err(Diagnostic::error(
                         "NXL2001",
                         format!(
-                            "function '{function_name}' returns {effective_return_type:?} and must return a value on all paths"
+                            "function '{function_name}' returns {} and must return a value on all paths",
+                            self.describe_type(effective_return_type)
                         ),
                         function.span,
                     ));
@@ -4179,7 +4699,9 @@ impl Lowerer {
                 self.mutability_stack = saved_mutability_stack;
                 self.values = saved_values;
                 self.mutability = saved_mutability;
-                self.in_function = false;
+                // A nested body (a closure) restores the enclosing function
+                // context: a `return` after the closure still belongs to it.
+                self.in_function = saved_in_function;
                 self.current_function_return_type = None;
                 self.function_has_return = saved_function_has_return;
                 self.value_types = saved_value_types;
@@ -4189,6 +4711,7 @@ impl Lowerer {
                 self.borrow_scopes = saved_borrow_scopes;
                 self.binding_states = saved_binding_states;
                 self.current_type_parameters = saved_type_parameters;
+                self.current_constraints = saved_constraints;
 
                 Ok(())
             }
@@ -4293,7 +4816,10 @@ impl Lowerer {
                 if condition_type != Type::Bool && !is_dynamic(condition_type) {
                     return Err(Diagnostic::error(
                         "NXL2001",
-                        format!("while condition has type {condition_type:?}, expected Bool"),
+                        format!(
+                            "while condition has type {}, expected Bool",
+                            self.describe_type(condition_type)
+                        ),
                         *span,
                     ));
                 }
@@ -4378,7 +4904,10 @@ impl Lowerer {
                         if guard_type != Type::Bool && !is_dynamic(guard_type) {
                             return Err(Diagnostic::error(
                                 "NXL2001",
-                                format!("match guard has type {guard_type:?}, expected Bool"),
+                                format!(
+                                    "match guard has type {}, expected Bool",
+                                    self.describe_type(guard_type)
+                                ),
                                 guard.span,
                             ));
                         }
@@ -4653,6 +5182,12 @@ impl Lowerer {
             &self.module_aliases,
             &self.current_type_parameters,
         );
+        let annotation = crate::hir::expand_type_aliases(
+            &annotation,
+            &self.alias_targets,
+            &self.current_type_parameters,
+            0,
+        );
         type_from_name_scoped(
             &annotation,
             &self.type_aliases,
@@ -4703,9 +5238,6 @@ impl Lowerer {
                 "catch the error by a nominal type or use a bare catch; numeric catches must use Int for both backends",
             ));
         }
-        if matches!(written, "Int" | "Bool" | "String" | "Void") {
-            return Ok(written.to_owned());
-        }
         let canonical = self.resolve_type_alias(written);
         if let Some(declaration) = find_type_declaration(&self.program, &canonical) {
             let short = short_name(&declaration.name);
@@ -4720,6 +5252,9 @@ impl Lowerer {
                 .with_help("rename the user type, or catch it through a non-primitive nominal name"));
             }
             return Ok(canonical);
+        }
+        if matches!(written, "Int" | "Bool" | "String" | "Void") {
+            return Ok(written.to_owned());
         }
         match written {
             // A bare array spelling matches every array value; element types
@@ -4797,14 +5332,13 @@ impl Lowerer {
         }
     }
 
-    /// Whether `base` names a type declared in the program or imported under
-    /// that name. Used to give a declared type precedence over builtin
-    /// container spellings (WP-B).
+    /// Whether `base` names a type (or type alias) actually declared by the
+    /// merged program. The alias table also names imported functions, so it is
+    /// deliberately not consulted here: a function import must not create a
+    /// phantom nominal type.
     fn type_is_declared(&self, base: &str) -> bool {
-        self.type_aliases.contains_key(base)
-            || self.type_aliases.values().any(|qualified| qualified == base)
+        self.type_names.iter().any(|known| known == base)
             || find_type_declaration(&self.program, base).is_some()
-            || self.type_names.iter().any(|known| known == base)
     }
 
     fn resolve_type_alias(&self, name: &str) -> String {
@@ -4830,14 +5364,19 @@ impl Lowerer {
     /// Resolve a fully substituted annotation to a concrete type. Used for
     /// instantiated generic signatures, whose annotations were canonicalized
     /// by HIR in the declaring file's namespace.
+    ///
+    /// A type parameter of the *caller* resolves to that parameter: a generic
+    /// function may pass its own parameter on to another generic function.
     fn resolve_concrete_annotation(&self, annotation: &str) -> Option<Type> {
+        let parameters = &self.current_type_parameters;
         let annotation = crate::hir::canonicalize_type_annotation_in(
             annotation,
             &self.type_aliases,
             &self.module_aliases,
-            &[],
+            parameters,
         );
-        type_from_name_scoped(&annotation, &self.type_aliases, &[], &|base| {
+        let annotation = crate::hir::expand_type_aliases(&annotation, &self.alias_targets, &[], 0);
+        type_from_name_scoped(&annotation, &self.type_aliases, parameters, &|base| {
             self.type_is_declared(base)
         })
         .or_else(|| {
@@ -4852,7 +5391,18 @@ impl Lowerer {
     }
 
     /// Validate and resolve one explicitly supplied type argument.
-    fn resolve_type_argument(&self, written: &str, span: Span) -> Result<Type, Diagnostic> {
+    ///
+    /// `allow_type_parameters` is set for a *call*: a generic function may
+    /// pass its own type parameter to another generic function, and the
+    /// callee is then instantiated with that (still erased) parameter. A
+    /// *construction* keeps the restriction: an instance cannot be built from
+    /// the enclosing function's own type parameters.
+    fn resolve_type_argument(
+        &self,
+        written: &str,
+        span: Span,
+        allow_type_parameters: bool,
+    ) -> Result<Type, Diagnostic> {
         let written = written.trim();
         if written.is_empty() {
             return Err(Diagnostic::error(
@@ -4866,6 +5416,9 @@ impl Lowerer {
             .iter()
             .any(|parameter| parameter == written)
         {
+            if allow_type_parameters {
+                return Ok(Type::Param(param_identity(written)));
+            }
             return Err(Diagnostic::error(
                 "NXL2014",
                 format!(
@@ -4896,8 +5449,7 @@ impl Lowerer {
             // builtin container spellings, matching HIR and Module 2.7
             // user-defined Option/Result/Array names.
             let declared_base = self.resolve_type_alias(base);
-            if let Some(declaration) = find_type_declaration(&self.program, &declared_base) {
-                let expected = declaration.type_parameters.len();
+            if let Some(expected) = declared_type_arity(&self.program, &declared_base) {
                 if expected == 0 {
                     return Err(Diagnostic::error(
                         "NXL2001",
@@ -4940,7 +5492,7 @@ impl Lowerer {
                 ));
             }
             for argument in &arguments {
-                self.resolve_type_argument(argument, span)?;
+                self.resolve_type_argument(argument, span, false)?;
             }
             return self.resolve_concrete_annotation(written).ok_or_else(|| {
                 Diagnostic::error(
@@ -4952,13 +5504,13 @@ impl Lowerer {
         }
 
         let qualified = self.resolve_type_alias(written);
-        if let Some(declaration) = find_type_declaration(&self.program, &qualified) {
-            if !declaration.type_parameters.is_empty() {
+        if let Some(expected) = declared_type_arity(&self.program, &qualified) {
+            if expected > 0 {
                 return Err(Diagnostic::error(
                     "NXL2001",
                     format!(
                         "type '{written}' expects {} type argument(s), found 0",
-                        declaration.type_parameters.len()
+                        expected
                     ),
                     span,
                 ));
@@ -5093,6 +5645,26 @@ impl Lowerer {
                 .copied()
                 .unwrap_or(Type::Unknown);
             for bound in &constraint.bounds {
+                if matches!(actual, Type::Param(_)) {
+                    // A bound on an erased parameter cannot be proved here:
+                    // the enclosing function must declare the same bound, and
+                    // it is checked where that parameter is bound.
+                    if !self.caller_declares_bound(written, bound) {
+                        return Err(Diagnostic::error(
+                            "NXL2014",
+                            format!(
+                                "'{display}' requires '{parameter}: {bound}', which the enclosing function does not declare",
+                                parameter = constraint.parameter
+                            ),
+                            span,
+                        )
+                        .with_help(format!(
+                            "declare `where {parameter}: {bound}` on the enclosing function",
+                            parameter = constraint.parameter
+                        )));
+                    }
+                    continue;
+                }
                 if !self.type_implements_bound(actual, written, bound) {
                     return Err(Diagnostic::error(
                         "NXL2014",
@@ -5109,6 +5681,16 @@ impl Lowerer {
             }
         }
         Ok(())
+    }
+
+    /// Whether the enclosing function declares `parameter: bound` in its own
+    /// `where` clause. A generic call that passes an erased type parameter on
+    /// to another generic function needs the bound to be declared there.
+    fn caller_declares_bound(&self, parameter: &str, bound: &str) -> bool {
+        self.current_constraints.iter().any(|constraint| {
+            constraint.parameter == parameter
+                && constraint.bounds.iter().any(|declared| declared == bound)
+        })
     }
 
     /// Whether an `impl Bound for <the actual type>` is present. The actual
@@ -5183,7 +5765,7 @@ impl Lowerer {
     /// Returns the instantiated parameter types, the instantiated return
     /// type, and the resolved type arguments (stored on the NIR call).
     fn instantiate_generic_signature(
-        &self,
+        &mut self,
         signature: &FunctionSignature,
         type_arguments: &[String],
         display: &str,
@@ -5202,7 +5784,7 @@ impl Lowerer {
         }
         let resolved_arguments = type_arguments
             .iter()
-            .map(|argument| self.resolve_type_argument(argument, span))
+            .map(|argument| self.resolve_type_argument(argument, span, true))
             .collect::<Result<Vec<_>, _>>()?;
         self.enforce_generic_constraints(
             signature,
@@ -5227,14 +5809,14 @@ impl Lowerer {
 
         let mut parameters = Vec::with_capacity(signature.parameters.len());
         for (index, (_, erased)) in signature.parameters.iter().enumerate() {
-            let ty =
-                match signature
-                    .parameter_annotations
-                    .get(index)
-                    .and_then(|annotation| annotation.as_deref())
-                {
-                    Some(annotation) => {
-                        let substituted = substitute_type_parameters(annotation, &bindings);
+            let ty = match signature
+                .parameter_annotations
+                .get(index)
+                .and_then(|annotation| annotation.as_deref())
+            {
+                Some(annotation) => {
+                    let substituted = substitute_type_parameters(annotation, &bindings);
+                    let ty =
                         self.resolve_concrete_annotation(&substituted)
                             .ok_or_else(|| {
                                 Diagnostic::error(
@@ -5242,32 +5824,41 @@ impl Lowerer {
                             format!("unknown type '{substituted}' in the signature of '{display}'"),
                             span,
                         )
-                            })?
-                    }
-                    None => substitute_erased_type_parameters(*erased, &erased_bindings),
-                };
+                            })?;
+                    // Record the written form so a diagnostic can name the
+                    // substituted type (`&Int`) instead of an unreadable
+                    // internal identity.
+                    self.register_annotation_type(&substituted, ty);
+                    ty
+                }
+                None => substitute_erased_type_parameters(*erased, &erased_bindings),
+            };
             parameters.push(ty);
         }
         let return_type = match signature.return_annotation.as_deref() {
             Some(annotation) => {
                 let substituted = substitute_type_parameters(annotation, &bindings);
-                self.resolve_concrete_annotation(&substituted)
+                let ty = self
+                    .resolve_concrete_annotation(&substituted)
                     .ok_or_else(|| {
                         Diagnostic::error(
                             "NXL2004",
                             format!("unknown type '{substituted}' in the signature of '{display}'"),
                             span,
                         )
-                    })?
+                    })?;
+                self.register_annotation_type(&substituted, ty);
+                ty
             }
             None => substitute_erased_type_parameters(signature.return_type, &erased_bindings),
         };
         Ok((parameters, return_type, resolved_arguments))
     }
 
-    /// Resolve a bare function name to the qualified callee: a visible
-    /// signature wins first (entry functions, builtins-in-progress), then
-    /// selected imports, then own-module items.
+    /// Resolve a bare function name to the qualified callee. A visible
+    /// signature wins first (entry functions and explicitly qualified names),
+    /// then the file's own module, then selected imports. Own declarations come
+    /// before imports so an import can never silently replace a local function.
     fn resolve_function(&self, name: &str) -> Option<String> {
         if self
             .signatures
@@ -5275,6 +5866,14 @@ impl Lowerer {
             .any(|signature| signature.name == name)
         {
             return Some(name.to_owned());
+        }
+        let own = crate::project::qualify(&self.current_module, name);
+        if self
+            .signatures
+            .iter()
+            .any(|signature| signature.name == own)
+        {
+            return Some(own);
         }
         for import in &self.file_imports {
             if let crate::project::ModuleImport::Selected { path, names } = import {
@@ -5287,20 +5886,41 @@ impl Lowerer {
                     {
                         return Some(qualified);
                     }
-                    return None;
+                    // The import is unresolved (a tolerated missing module or
+                    // a name that the module does not declare). Keep looking
+                    // instead of blocking a valid own-module declaration.
                 }
             }
         }
-        let own = crate::project::qualify(&self.current_module, name);
-        if own != name
-            && self
-                .signatures
-                .iter()
-                .any(|signature| signature.name == own)
-        {
-            return Some(own);
-        }
         None
+    }
+
+    /// Diagnostic for an unresolved bare call. When a function with a similar
+    /// name is declared in another loaded module, explain how to import it
+    /// instead of only reporting the missing name.
+    fn unknown_function(&self, name: &str, span: Span) -> Diagnostic {
+        let diagnostic = Diagnostic::error(
+            "NXL2002",
+            format!("use of undeclared function '{name}'"),
+            span,
+        );
+        let Some(suggestion) = crate::diagnostic::closest_name(
+            name,
+            self.signatures
+                .iter()
+                .map(|signature| signature.name.as_str()),
+        ) else {
+            return diagnostic;
+        };
+        if let Some((module, candidate)) = suggestion.rsplit_once("::") {
+            if !module.is_empty() && !candidate.contains('#') {
+                let dotted = module.replace("::", ".");
+                return diagnostic.with_help(format!(
+                    "'{candidate}' is declared in module '{dotted}'; import it with `from {dotted} import {candidate}` or `import {dotted}`"
+                ));
+            }
+        }
+        diagnostic.with_help(format!("did you mean '{suggestion}'?"))
     }
 
     /// A bare name brought in by `from std.<module> import <name>` resolves to
@@ -5347,7 +5967,11 @@ impl Lowerer {
         for argument in arguments {
             lowered_arguments.push(self.expression(argument)?);
         }
-        let return_type = builtin_return_type(callee);
+        let return_type = match self.collection_result_type(callee, &lowered_arguments) {
+            Ok(Some(ty)) => ty,
+            Ok(None) => builtin_return_type(callee),
+            Err(message) => return Err(Diagnostic::error("NXL2001", message, span)),
+        };
         let result = self.allocate();
         let instruction = Instruction::Call {
             result,
@@ -5360,6 +5984,205 @@ impl Lowerer {
         self.record_value_type(&instruction);
         self.instructions.push(instruction);
         Ok(result)
+    }
+
+    /// Emit a call to a runtime builtin with already-lowered arguments. The
+    /// map-literal lowering uses this to build its `empty_map`/`insert` chain
+    /// without re-lowering synthesized argument expressions.
+    fn emit_builtin_instruction(
+        &mut self,
+        callee: &str,
+        arguments: Vec<ValueId>,
+        return_type: Type,
+        span: Span,
+    ) -> ValueId {
+        let result = self.allocate();
+        let instruction = Instruction::Call {
+            result,
+            callee: callee.to_owned(),
+            arguments,
+            type_arguments: Vec::new(),
+            return_type,
+            span,
+        };
+        self.record_value_type(&instruction);
+        self.instructions.push(instruction);
+        result
+    }
+
+    /// The element type of a list-typed value, when it can be recovered.
+    fn collection_element_type(&self, value: ValueId) -> Option<Type> {
+        self.array_element_type(self.value_type(value))
+    }
+
+    /// Build `[element]`, registering the identity so later checks can read
+    /// the element back. Mirrors the array-literal lowering.
+    fn collection_array_type(&mut self, element: Type) -> Type {
+        self.identity_types.insert(type_identity(element), element);
+        self.identity_types.insert(array_identity(element), element);
+        Type::Array(array_identity(element))
+    }
+
+    /// Combine the element type a list already has with the type of a value
+    /// being added to it. Lists are homogeneous, so two concrete incompatible
+    /// element types are a type error rather than a silently mixed list. The
+    /// error is a message, not a `Diagnostic`: the span belongs to the call
+    /// site, which is the only place that can report it.
+    fn merge_collection_element(
+        &self,
+        existing: Type,
+        added: Type,
+        operation: &str,
+    ) -> Result<Type, String> {
+        if is_dynamic(added) {
+            return Ok(existing);
+        }
+        if is_dynamic(existing) {
+            return Ok(added);
+        }
+        unify_inferred_types(existing, added).map_err(|()| {
+            format!(
+                "'{operation}' cannot mix values of type {} and {} in one collection",
+                self.describe_type(existing),
+                self.describe_type(added)
+            )
+        })
+    }
+
+    /// Build the `Map<String, value>` type and register its arguments.
+    fn map_type_for_value(&mut self, value: Type) -> Type {
+        if is_dynamic(value) {
+            return Type::Map(0);
+        }
+        let key = Type::String;
+        let id = map_identity(key, value);
+        self.identity_types.entry(type_identity(key)).or_insert(key);
+        self.identity_types
+            .entry(type_identity(value))
+            .or_insert(value);
+        self.map_arguments.insert(id, (key, value));
+        Type::Map(id)
+    }
+
+    /// The declared value type of a map value, when it is known.
+    fn map_value_type(&self, value: ValueId) -> Option<Type> {
+        match self.value_type(value) {
+            Type::Map(id) => self.map_arguments.get(&id).map(|(_, value)| *value),
+            _ => None,
+        }
+    }
+
+    /// The map type an operation preserves: the same identity when it is
+    /// known, otherwise the wildcard.
+    fn map_type_of(&self, value: ValueId) -> Type {
+        match self.value_type(value) {
+            Type::Map(id) => Type::Map(id),
+            _ => Type::Map(0),
+        }
+    }
+
+    /// A map key must be a String. The runtime checks this too, but a
+    /// statically-known wrong key type is a type error at the call site.
+    fn check_map_key(&self, key: ValueId, operation: &str) -> Result<(), String> {
+        let ty = self.value_type(key);
+        if ty == Type::String || is_dynamic(ty) {
+            return Ok(());
+        }
+        Err(format!(
+            "'{operation}' expects a String map key, found {}",
+            self.describe_type(ty)
+        ))
+    }
+
+    /// The result type of the collection builtins that preserve the element
+    /// type of their input list. `None` means the builtin's declared type
+    /// already describes the result.
+    ///
+    /// Without this, `append` and `concat` would return the dynamic type
+    /// (`Value` lowers to `Unknown`) and a program could store a `String` in
+    /// a `[Int]` list without a diagnostic. `map` and `filter` have no
+    /// function type to read, so they return a list whose element type is
+    /// unknown but whose list-ness is preserved.
+    fn collection_result_type(
+        &mut self,
+        callee: &str,
+        arguments: &[ValueId],
+    ) -> Result<Option<Type>, String> {
+        match callee {
+            "std::collections::append" => {
+                let Some(element) = self.collection_element_type(arguments[0]) else {
+                    return Ok(Some(Type::Array(0)));
+                };
+                let added = self.value_type(arguments[1]);
+                let element = self.merge_collection_element(element, added, "append")?;
+                Ok(Some(self.collection_array_type(element)))
+            }
+            "std::collections::concat" => {
+                let left = self.collection_element_type(arguments[0]);
+                let right = self.collection_element_type(arguments[1]);
+                let element = match (left, right) {
+                    (Some(left), Some(right)) => {
+                        self.merge_collection_element(left, right, "concat")?
+                    }
+                    (Some(one), None) | (None, Some(one)) => one,
+                    (None, None) => return Ok(Some(Type::Array(0))),
+                };
+                Ok(Some(self.collection_array_type(element)))
+            }
+            "std::collections::reverse" | "std::collections::filter" => {
+                match self.collection_element_type(arguments[0]) {
+                    Some(element) => Ok(Some(self.collection_array_type(element))),
+                    None => Ok(Some(Type::Array(0))),
+                }
+            }
+            // `map` builds a new element type from the callback's result. The
+            // language has no function type, so the callback's declared result
+            // is not recoverable here; the result is a list of unknown elements.
+            "std::collections::map" => Ok(Some(Type::Array(0))),
+            // ── maps ─────────────────────────────────────────────────────────
+            "std::collections::empty_map" => Ok(Some(Type::Map(0))),
+            "std::collections::insert" => {
+                self.check_map_key(arguments[1], "insert")?;
+                let existing = self.map_value_type(arguments[0]);
+                let added = self.value_type(arguments[2]);
+                let value = match existing {
+                    Some(existing) => self.merge_collection_element(existing, added, "insert")?,
+                    None if is_dynamic(added) => Type::Unknown,
+                    None => added,
+                };
+                Ok(Some(self.map_type_for_value(value)))
+            }
+            "std::collections::get" => {
+                self.check_map_key(arguments[1], "get")?;
+                Ok(Some(
+                    self.map_value_type(arguments[0]).unwrap_or(Type::Unknown),
+                ))
+            }
+            "std::collections::get_or" => {
+                self.check_map_key(arguments[1], "get_or")?;
+                let fallback = self.value_type(arguments[2]);
+                match self.map_value_type(arguments[0]) {
+                    Some(value) => Ok(Some(
+                        self.merge_collection_element(value, fallback, "get_or")?,
+                    )),
+                    None => Ok(Some(fallback)),
+                }
+            }
+            "std::collections::contains_key" => {
+                self.check_map_key(arguments[1], "contains_key")?;
+                Ok(Some(Type::Bool))
+            }
+            "std::collections::remove" => {
+                self.check_map_key(arguments[1], "remove")?;
+                Ok(Some(self.map_type_of(arguments[0])))
+            }
+            "std::collections::keys" => Ok(Some(self.collection_array_type(Type::String))),
+            "std::collections::values" => match self.map_value_type(arguments[0]) {
+                Some(value) => Ok(Some(self.collection_array_type(value))),
+                None => Ok(Some(Type::Array(0))),
+            },
+            _ => Ok(None),
+        }
     }
 
     fn pop_scope(&mut self) {
@@ -5404,13 +6227,20 @@ impl Lowerer {
             Type::Reference(..) => true,
             Type::Array(id)
             | Type::Tuple(id)
-            | Type::Map(id)
             | Type::Optional(id)
             | Type::Task(id)
             | Type::Channel(id)
             | Type::Function(id) => self
                 .type_by_identity(id)
                 .map(|inner| self.type_contains_reference(inner, depth + 1))
+                .unwrap_or(false),
+            Type::Map(id) => self
+                .map_arguments
+                .get(&id)
+                .map(|(key, value)| {
+                    self.type_contains_reference(*key, depth + 1)
+                        || self.type_contains_reference(*value, depth + 1)
+                })
                 .unwrap_or(false),
             Type::Result(ok, error) => {
                 let check = |id| {
@@ -5446,13 +6276,29 @@ impl Lowerer {
         if !self.type_contains_reference(argument_type, 0) {
             return Ok(());
         }
-        if matches!(parameter_type, Some(Type::Reference(..))) {
+        if let Some(Type::Reference(_, parameter_mutable)) = parameter_type {
+            // A mutable reference parameter needs a mutable borrow: the
+            // callee may write through it, which an immutable borrow does
+            // not allow. Mutability is not part of the type identity, so it
+            // is checked here.
+            if parameter_mutable && matches!(argument_type, Type::Reference(_, false)) {
+                return Err(Diagnostic::error(
+                    "NXL2015",
+                    format!(
+                        "argument {} to {display} is an immutable borrow, but the parameter is a mutable reference",
+                        index + 1
+                    ),
+                    span,
+                )
+                .with_help("borrow the owner mutably with 'borrow mut' or 'ref mut'"));
+            }
             return Ok(());
         }
         let reason = match parameter_type {
             Some(parameter_type) => format!(
-                "parameter {} of '{display}' is {parameter_type:?}, which does not name a reference type",
-                index + 1
+                "parameter {} of '{display}' is {}, which does not name a reference type",
+                index + 1,
+                self.describe_type(parameter_type)
             ),
             None => format!("'{display}' has no statically known parameter types"),
         };
@@ -5462,6 +6308,68 @@ impl Lowerer {
             span,
         )
         .with_help("declare the parameter as `&T` (or `&mut T` with `borrow mut`), or pass the owned value"))
+    }
+
+    /// An "unknown type" diagnostic for a written annotation.
+    ///
+    /// The names the program knows are candidates for a suggestion, so a
+    /// misspelled type is one edit away from the name that was meant; a
+    /// missing module is named instead.
+    fn unknown_type_diagnostic(&self, annotation: &str, span: Span) -> Diagnostic {
+        let diagnostic = Diagnostic::error("NXL2004", format!("unknown type '{annotation}'"), span);
+        if let Some(help) = crate::hir::missing_module_help(annotation, &self.missing_modules) {
+            return diagnostic.with_help(help);
+        }
+        let mut candidates = self
+            .type_names
+            .iter()
+            .map(|name| {
+                name.rsplit("::")
+                    .next()
+                    .and_then(|segment| segment.rsplit('.').next())
+                    .unwrap_or(name)
+                    .to_owned()
+            })
+            .collect::<Vec<_>>();
+        candidates.extend(self.type_aliases.keys().cloned());
+        candidates.sort();
+        candidates.dedup();
+        match crate::diagnostic::closest_name(
+            annotation.trim(),
+            candidates.iter().map(String::as_str),
+        ) {
+            Some(suggestion) => {
+                let diagnostic = diagnostic.with_help(format!("did you mean '{suggestion}'?"));
+                // The suggestion is actionable when the declaration is in
+                // this file: the note points at it.
+                match self.declaration_in_current_file(&suggestion) {
+                    Some(span) => diagnostic.with_note(crate::diagnostic::DiagnosticNote::new(
+                        format!("'{suggestion}' is declared here"),
+                        span,
+                    )),
+                    None => diagnostic,
+                }
+            }
+            None => diagnostic,
+        }
+    }
+
+    /// Where `name` is declared, when it is declared in the file being
+    /// lowered. A declaration in another module is not a related location of
+    /// this file's diagnostic.
+    fn declaration_in_current_file(&self, name: &str) -> Option<Span> {
+        let qualified = crate::project::qualify(&self.current_module, name);
+        self.program.statements.iter().find_map(|statement| {
+            let declaration = match statement {
+                Statement::TypeDeclaration(declaration) => declaration,
+                Statement::Export(inner) => match inner.as_ref() {
+                    Statement::TypeDeclaration(declaration) => declaration,
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            (declaration.name == qualified).then_some(declaration.span)
+        })
     }
 
     /// The signature of `method` for a receiver whose static type names a
@@ -5490,28 +6398,127 @@ impl Lowerer {
             .find(|signature| signature.name == qualified)
     }
 
-    /// Check the arguments of a call through a method or a closure value, whose
-    /// parameter types are known only when the target resolves statically.
-    fn check_dynamic_arguments(
+    /// The parameter and return types of a generic method, instantiated at the
+    /// receiver's type arguments. The implicit `self` receiver is not part of
+    /// the returned parameter list, so the explicit arguments line up with it.
+    ///
+    /// `Ok(None)` when the method is not generic, when the receiver is not an
+    /// instantiated generic, or when the instantiation cannot be recovered.
+    /// An error reports an instantiation that cannot be satisfied, such as a
+    /// `where` bound the receiver's type argument does not meet.
+    fn instantiated_method_signature(
         &mut self,
-        display: &str,
         receiver_type: Type,
         method: &str,
+        span: Span,
+    ) -> Result<Option<(Vec<Type>, Type)>, Diagnostic> {
+        let Some(signature) = self.method_signature(receiver_type, method).cloned() else {
+            return Ok(None);
+        };
+        if signature.type_parameters.is_empty() {
+            return Ok(None);
+        }
+        let Type::Instance(base, fingerprint) = receiver_type else {
+            return Ok(None);
+        };
+        let Some(arguments) = self.resolve_instance_arguments(base, fingerprint) else {
+            return Ok(None);
+        };
+        if arguments.len() != signature.type_parameters.len() {
+            return Ok(None);
+        }
+        let mut written = Vec::with_capacity(arguments.len());
+        for argument in &arguments {
+            let Some(annotation) = self.type_to_annotation(*argument) else {
+                return Ok(None);
+            };
+            written.push(annotation);
+        }
+        let (parameters, return_type, _) =
+            self.instantiate_generic_signature(&signature, &written, method, span)?;
+        Ok(Some((
+            parameters.into_iter().skip(1).collect(),
+            return_type,
+        )))
+    }
+
+    /// The parameter and return types of a method call on `receiver_type`.
+    ///
+    /// The implicit `self` receiver is not part of the parameter list, so the
+    /// explicit arguments line up with it.
+    ///
+    /// `Ok(None)` when the receiver's type does not name a declared type, or
+    /// the method is not declared on it: that is the dynamic-dispatch
+    /// boundary, where the call can only be checked at run time.
+    fn method_call_types(
+        &mut self,
+        receiver_type: Type,
+        method: &str,
+        span: Span,
+    ) -> Result<Option<(Vec<Type>, Type)>, Diagnostic> {
+        if let Some((parameters, return_type)) =
+            self.instantiated_method_signature(receiver_type, method, span)?
+        {
+            return Ok(Some((parameters, return_type)));
+        }
+        let Some(signature) = self.method_signature(receiver_type, method) else {
+            return Ok(None);
+        };
+        if !signature.type_parameters.is_empty() {
+            // A generic method whose receiver is not an instantiated generic
+            // has no type arguments to substitute: the call stays dynamic.
+            return Ok(None);
+        }
+        let parameters = signature
+            .parameters
+            .iter()
+            .skip(1)
+            .map(|(_, ty)| *ty)
+            .collect();
+        Ok(Some((parameters, signature.return_type)))
+    }
+
+    /// Validate the arguments of a call against a known parameter list: the
+    /// arity first, then each argument's type, then reference tracking.
+    fn check_call_arguments(
+        &mut self,
+        display: &str,
+        parameters: &[Type],
         arguments: &[Expression],
         lowered: &[ValueId],
+        span: Span,
     ) -> Result<(), Diagnostic> {
-        let parameters: Option<Vec<Type>> = self
-            .method_signature(receiver_type, method)
-            .map(|signature| signature.parameters.iter().map(|(_, ty)| *ty).collect());
+        if arguments.len() != parameters.len() {
+            return Err(Diagnostic::error(
+                "NXL2009",
+                format!(
+                    "{display} expects {} argument(s), found {}",
+                    parameters.len(),
+                    arguments.len()
+                ),
+                span,
+            ));
+        }
         for (index, (argument, value)) in arguments.iter().zip(lowered.iter()).enumerate() {
-            let parameter_type = parameters
-                .as_ref()
-                .and_then(|list| list.get(index).copied());
+            let parameter_type = parameters[index];
+            let argument_type = self.value_type(*value);
+            if !types_compatible(argument_type, parameter_type) {
+                return Err(Diagnostic::error(
+                    "NXL2001",
+                    format!(
+                        "argument {} to {display} has type {}, expected {}",
+                        index + 1,
+                        self.describe_type(argument_type),
+                        self.describe_type(parameter_type)
+                    ),
+                    argument.span,
+                ));
+            }
             self.check_reference_argument(
                 display,
                 index,
-                self.value_type(*value),
-                parameter_type,
+                argument_type,
+                Some(parameter_type),
                 argument.span,
             )?;
         }
@@ -5521,7 +6528,7 @@ impl Lowerer {
     /// Check the arguments of a call through a function *value* (`f(..)` where
     /// `f` is a closure, not a named function). The parameter types are known
     /// when the value was produced by a closure literal in this unit; anything
-    /// else is an unresolved target.
+    /// else is an unresolved target and stays dynamic.
     fn check_indirect_arguments(
         &mut self,
         display: &str,
@@ -5529,20 +6536,16 @@ impl Lowerer {
         arguments: &[Expression],
         lowered: &[ValueId],
     ) -> Result<(), Diagnostic> {
-        let parameters = self.closure_parameters.get(&callee).cloned();
-        for (index, (argument, value)) in arguments.iter().zip(lowered.iter()).enumerate() {
-            let parameter_type = parameters
-                .as_ref()
-                .and_then(|list| list.get(index).copied());
-            self.check_reference_argument(
-                display,
-                index,
-                self.value_type(*value),
-                parameter_type,
-                argument.span,
-            )?;
-        }
-        Ok(())
+        let Some(parameters) = self.closure_parameters.get(&callee).cloned() else {
+            // An unresolved target: nothing is known about the parameters, so
+            // the arguments cannot be checked statically.
+            return Ok(());
+        };
+        let span = arguments
+            .first()
+            .map(|argument| argument.span)
+            .unwrap_or_default();
+        self.check_call_arguments(display, &parameters, arguments, lowered, span)
     }
 
     /// Active borrow kind for `name`, if any. A mutable borrow wins. Borrows
@@ -5768,7 +6771,10 @@ impl Lowerer {
         }
         Err(Diagnostic::error(
             "NXL2001",
-            format!("cannot dereference a value of type {ty:?}"),
+            format!(
+                "cannot dereference a value of type {}",
+                self.describe_type(ty)
+            ),
             span,
         ))
     }
@@ -6280,7 +7286,10 @@ impl Lowerer {
             ty => {
                 return Err(Diagnostic::error(
                     "NXL2015",
-                    format!("cannot assign through a value of type {ty:?}; expected a reference"),
+                    format!(
+                        "cannot assign through a value of type {}; expected a reference",
+                        self.describe_type(ty)
+                    ),
                     reference.span,
                 ));
             }
@@ -6317,7 +7326,9 @@ impl Lowerer {
                     return Err(Diagnostic::error(
                         "NXL2001",
                         format!(
-                            "operator operands have incompatible types: {left_type:?} and {right_type:?}"
+                            "operator operands have incompatible types: {} and {}",
+                            self.describe_type(left_type),
+                            self.describe_type(right_type)
                         ),
                         span,
                     ));
@@ -6348,7 +7359,9 @@ impl Lowerer {
                 return Err(Diagnostic::error(
                     "NXL2001",
                     format!(
-                        "cannot store a value of type {assigned_type:?} through a reference to {target:?}"
+                        "cannot store a value of type {} through a reference to {}",
+                        self.describe_type(assigned_type),
+                        self.describe_type(target)
                     ),
                     span,
                 ));
@@ -6382,7 +7395,8 @@ impl Lowerer {
                     return Err(Diagnostic::error(
                         "NXL2015",
                         format!(
-                            "cannot assign through a value of type {ty:?}; expected a reference"
+                            "cannot assign through a value of type {}; expected a reference",
+                            self.describe_type(ty)
                         ),
                         object.span,
                     ));
@@ -6482,7 +7496,10 @@ impl Lowerer {
                 if index_type != Type::Int && !is_dynamic(index_type) {
                     return Err(Diagnostic::error(
                         "NXL2001",
-                        format!("array index has type {index_type:?}, expected Int"),
+                        format!(
+                            "array index has type {}, expected Int",
+                            self.describe_type(index_type)
+                        ),
                         index.span,
                     ));
                 }
@@ -6565,7 +7582,9 @@ impl Lowerer {
                     return Err(Diagnostic::error(
                         "NXL2001",
                         format!(
-                            "operator operands have incompatible types: {left_type:?} and {right_type:?}"
+                            "operator operands have incompatible types: {} and {}",
+                            self.describe_type(left_type),
+                            self.describe_type(right_type)
                         ),
                         span,
                     ));
@@ -6613,7 +7632,9 @@ impl Lowerer {
                 return Err(Diagnostic::error(
                     "NXL2001",
                     format!(
-                        "cannot assign a value of type {assigned_type:?} to a place of type {expected:?}"
+                        "cannot assign a value of type {} to a place of type {}",
+                        self.describe_type(assigned_type),
+                        self.describe_type(expected)
                     ),
                     span,
                 ));
@@ -6673,76 +7694,163 @@ impl Lowerer {
         _span: Span,
     ) -> Result<(), Diagnostic> {
         for method in methods {
-            let Some(method_name) = method.name.as_ref() else {
-                return Err(Diagnostic::error(
-                    "NXL2007",
-                    "anonymous methods are not supported",
-                    method.span,
-                ));
-            };
-            let mangled = format!("{owner}#{method_name}");
-            if self.signatures.iter().any(|sig| sig.name == mangled) {
+            // A generic method's annotations name its own type parameters, so
+            // they are resolved with those parameters in scope.
+            let saved_type_parameters = std::mem::replace(
+                &mut self.current_type_parameters,
+                method.type_parameters.clone(),
+            );
+            let registered = self.register_method_signature(owner, method);
+            self.current_type_parameters = saved_type_parameters;
+            registered?;
+        }
+        Ok(())
+    }
+
+    /// Split an impl block's written type list into instantiation arguments
+    /// and type parameters. A name the program already knows (a primitive, a
+    /// builtin container or a declared type) is an instantiation argument;
+    /// every other name is a type parameter of the impl.
+    fn split_impl_type_parameters(&self, names: &[String]) -> (Vec<String>, Vec<String>) {
+        let mut arguments = Vec::new();
+        let mut parameters = Vec::new();
+        for name in names {
+            if self.is_known_type_name(name) {
+                arguments.push(name.clone());
+            } else {
+                parameters.push(name.clone());
+            }
+        }
+        (arguments, parameters)
+    }
+
+    /// Whether `name` names a type the program already knows: a primitive, a
+    /// builtin container, or a declared user type.
+    fn is_known_type_name(&self, name: &str) -> bool {
+        is_primitive_type_name(name)
+            || matches!(
+                name,
+                "Array" | "List" | "Option" | "Optional" | "Task" | "Channel" | "Result" | "Map"
+            )
+            || self.type_is_declared(name)
+    }
+
+    /// A method declared inside a generic impl sees the impl's type
+    /// parameters in its own annotations. A method that declares its own type
+    /// parameters keeps those exclusively; a method that mentions none of the
+    /// impl's parameters stays non-generic.
+    fn method_with_inherited_type_parameters(
+        &self,
+        method: &crate::ast::Function,
+        impl_parameters: &[String],
+    ) -> crate::ast::Function {
+        let mut owned = method.clone();
+        if !owned.type_parameters.is_empty() || impl_parameters.is_empty() {
+            return owned;
+        }
+        let annotations = owned
+            .parameters
+            .iter()
+            .map(|parameter| parameter.annotation.clone())
+            .chain(std::iter::once(owned.return_type.clone()))
+            .collect::<Vec<_>>();
+        owned.type_parameters = impl_parameters
+            .iter()
+            .filter(|parameter| {
+                annotations.iter().any(|annotation| {
+                    annotation.as_deref().is_some_and(|annotation| {
+                        annotation_mentions_type_parameter(annotation, parameter)
+                    })
+                })
+            })
+            .cloned()
+            .collect();
+        owned
+    }
+
+    /// Register one method as an `Owner#method` signature.
+    fn register_method_signature(
+        &mut self,
+        owner: &str,
+        method: &crate::ast::Function,
+    ) -> Result<(), Diagnostic> {
+        let Some(method_name) = method.name.as_ref() else {
+            return Err(Diagnostic::error(
+                "NXL2007",
+                "anonymous methods are not supported",
+                method.span,
+            ));
+        };
+        let mangled = format!("{owner}#{method_name}");
+        if self.signatures.iter().any(|sig| sig.name == mangled) {
+            return Err(Diagnostic::error(
+                "NXL2005",
+                format!("duplicate method '{method_name}' on '{owner}'"),
+                method.span,
+            ));
+        }
+        let mut parameters = vec![("self".to_owned(), Type::Generic(nominal_identity(owner)))];
+        for parameter in &method.parameters {
+            if parameter.name == "self" {
                 return Err(Diagnostic::error(
                     "NXL2005",
-                    format!("duplicate method '{method_name}' on '{owner}'"),
-                    method.span,
+                    "a method parameter cannot be named 'self'",
+                    parameter.span,
                 ));
             }
-            let mut parameters = vec![("self".to_owned(), Type::Generic(nominal_identity(owner)))];
-            for parameter in &method.parameters {
-                if parameter.name == "self" {
-                    return Err(Diagnostic::error(
-                        "NXL2005",
-                        "a method parameter cannot be named 'self'",
-                        parameter.span,
-                    ));
-                }
-                let ty = match &parameter.annotation {
-                    Some(annotation) => self.resolve_type(annotation).ok_or_else(|| {
-                        Diagnostic::error(
-                            "NXL2004",
-                            format!("unknown type '{annotation}'"),
-                            parameter.span,
-                        )
-                    })?,
-                    None => Type::Unknown,
-                };
-                if parameters.iter().any(|(name, _)| name == &parameter.name) {
-                    return Err(Diagnostic::error(
-                        "NXL2005",
-                        format!(
-                            "duplicate parameter name '{}' in method '{method_name}'",
-                            parameter.name
-                        ),
-                        parameter.span,
-                    ));
-                }
-                parameters.push((parameter.name.clone(), ty));
-            }
-            let return_type = match &method.return_type {
+            let ty = match &parameter.annotation {
                 Some(annotation) => self.resolve_type(annotation).ok_or_else(|| {
                     Diagnostic::error(
                         "NXL2004",
                         format!("unknown type '{annotation}'"),
-                        method.span,
+                        parameter.span,
                     )
                 })?,
                 None => Type::Unknown,
             };
-            self.signatures.push(FunctionSignature {
-                name: mangled,
-                parameters,
-                return_type,
-                type_parameters: method.type_parameters.clone(),
-                constraints: method.constraints.clone(),
-                parameter_annotations: method
-                    .parameters
-                    .iter()
-                    .map(|parameter| parameter.annotation.clone())
-                    .collect(),
-                return_annotation: method.return_type.clone(),
-            });
+            if parameters.iter().any(|(name, _)| name == &parameter.name) {
+                return Err(Diagnostic::error(
+                    "NXL2005",
+                    format!(
+                        "duplicate parameter name '{}' in method '{method_name}'",
+                        parameter.name
+                    ),
+                    parameter.span,
+                ));
+            }
+            parameters.push((parameter.name.clone(), ty));
         }
+        let return_type = match &method.return_type {
+            Some(annotation) => self.resolve_type(annotation).ok_or_else(|| {
+                Diagnostic::error(
+                    "NXL2004",
+                    format!("unknown type '{annotation}'"),
+                    method.span,
+                )
+            })?,
+            None => Type::Unknown,
+        };
+        self.signatures.push(FunctionSignature {
+            name: mangled,
+            parameters,
+            return_type,
+            type_parameters: method.type_parameters.clone(),
+            constraints: method.constraints.clone(),
+            // The written annotations line up with the parameter list, so the
+            // implicit `self` occupies the first slot with no annotation.
+            parameter_annotations: {
+                let mut annotations = Vec::with_capacity(method.parameters.len() + 1);
+                annotations.push(None);
+                annotations.extend(
+                    method
+                        .parameters
+                        .iter()
+                        .map(|parameter| parameter.annotation.clone()),
+                );
+                annotations
+            },
+            return_annotation: method.return_type.clone(),
+        });
         Ok(())
     }
 
@@ -6995,8 +8103,10 @@ impl Lowerer {
                     return Err(Diagnostic::error(
                         "NXL2001",
                         format!(
-                            "argument {} to extern function '{display}' has type {argument_type:?}, expected {expected:?}",
-                            index + 1
+                            "argument {} to extern function '{display}' has type {}, expected {}",
+                            index + 1,
+                            self.describe_type(argument_type),
+                            self.describe_type(expected)
                         ),
                         argument.span,
                     ));
@@ -7307,13 +8417,18 @@ impl Lowerer {
                     for argument in arguments {
                         lowered.push(self.expression(argument)?);
                     }
-                    self.check_dynamic_arguments(
-                        method,
-                        receiver_type,
-                        method,
-                        arguments,
-                        &lowered,
-                    )?;
+                    // A spawned method call is checked exactly like a direct
+                    // one: same signature, same argument rules.
+                    let call_types = self.method_call_types(receiver_type, method, span)?;
+                    if let Some((parameters, _)) = &call_types {
+                        self.check_call_arguments(
+                            &format!("method '{method}'"),
+                            parameters,
+                            arguments,
+                            &lowered,
+                            span,
+                        )?;
+                    }
                     let result = self.allocate();
                     let instruction = Instruction::SpawnMethod {
                         result,
@@ -7437,6 +8552,7 @@ impl Lowerer {
                 })
                 .collect(),
             return_type: None,
+            return_type_span: None,
             body: Some(block.clone()),
             is_async: false,
             span: block.span,
@@ -7504,7 +8620,7 @@ impl Lowerer {
                 } else if !type_arguments.is_empty() {
                     let resolved = type_arguments
                         .iter()
-                        .map(|argument| self.resolve_type_argument(argument, span))
+                        .map(|argument| self.resolve_type_argument(argument, span, false))
                         .collect::<Result<Vec<_>, _>>()?;
                     let bindings = type_parameters
                         .iter()
@@ -7549,7 +8665,7 @@ impl Lowerer {
                         .collect::<Vec<_>>();
                     let mut resolved = Vec::with_capacity(ordered.len());
                     for argument in &ordered {
-                        resolved.push(self.resolve_type_argument(argument, span)?);
+                        resolved.push(self.resolve_type_argument(argument, span, false)?);
                     }
                     let bindings = type_parameters
                         .iter()
@@ -7570,18 +8686,28 @@ impl Lowerer {
                     .zip(payload.iter())
                     .zip(actual_types.iter())
                 {
-                    let expected_type = if bindings.is_empty() {
-                        self.resolve_type(expected)
+                    let expected_annotation = if bindings.is_empty() {
+                        expected.clone()
                     } else {
-                        let substituted = substitute_type_parameters(expected, &bindings);
-                        self.resolve_concrete_annotation(&substituted)
+                        substitute_type_parameters(expected, &bindings)
+                    };
+                    let expected_type = if bindings.is_empty() {
+                        self.resolve_type(&expected_annotation)
+                    } else {
+                        self.resolve_concrete_annotation(&expected_annotation)
                     };
                     if let Some(expected) = expected_type {
+                        // Record the payload's written arguments before a
+                        // mismatch is rendered, so `Box<Int>` does not print
+                        // as `Box<unresolved>`.
+                        self.register_annotation_type(&expected_annotation, expected);
                         if !types_compatible(*actual, expected) {
                             return Err(Diagnostic::error(
                                 "NXL2001",
                                 format!(
-                                    "variant '{variant}' argument has type {actual:?}, expected {expected:?}"
+                                    "variant '{variant}' argument has type {}, expected {}",
+                                    self.describe_type(*actual),
+                                    self.describe_type(expected)
                                 ),
                                 argument.span,
                             ));
@@ -7677,11 +8803,33 @@ impl Lowerer {
                         return self.lower_builtin_call(&builtin_name, arguments, span);
                     }
                 }
-                Err(Diagnostic::error(
+                let mut diagnostic = Diagnostic::error(
                     "NXL2002",
                     format!("unknown function '{name}' in module '{module}'"),
                     span,
-                ))
+                );
+                if self.known_modules.contains(module) {
+                    let prefix = format!("{}::", crate::project::normalize_path(module));
+                    let candidates = self
+                        .signatures
+                        .iter()
+                        .filter_map(|signature| signature.name.strip_prefix(&prefix))
+                        .filter(|rest| !rest.contains("::") && !rest.contains('#'))
+                        .collect::<Vec<_>>();
+                    if let Some(suggestion) =
+                        crate::diagnostic::closest_name(name, candidates.iter().copied())
+                    {
+                        diagnostic = diagnostic.with_help(format!(
+                            "module '{module}' declares '{suggestion}'; did you mean '{suggestion}'?"
+                        ));
+                    }
+                } else {
+                    let file = format!("{}.nxl", module.replace('.', "/"));
+                    diagnostic = diagnostic.with_help(format!(
+                        "no module file was loaded for '{module}'; expected '{file}' under the module root"
+                    ));
+                }
+                Err(diagnostic)
             }
             [type_name, variant] => {
                 let qualified_type = crate::project::qualify(module, type_name);
@@ -7706,11 +8854,7 @@ impl Lowerer {
                         arguments,
                         span,
                     ),
-                    None => Err(Diagnostic::error(
-                        "NXL2002",
-                        format!("unknown type '{type_name}' in module '{module}'"),
-                        span,
-                    )),
+                    None => Err(self.unknown_module_type(module, type_name, span)),
                 }
             }
             _ => Err(Diagnostic::error(
@@ -7721,9 +8865,38 @@ impl Lowerer {
         }
     }
 
+    /// Diagnostic for a type that a module does not declare, with a
+    /// "did you mean" suggestion or the missing module path.
+    fn unknown_module_type(&self, module: &str, name: &str, span: Span) -> Diagnostic {
+        let diagnostic = Diagnostic::error(
+            "NXL2002",
+            format!("unknown type '{name}' in module '{module}'"),
+            span,
+        );
+        if !self.known_modules.contains(module) {
+            let file = format!("{}.nxl", module.replace('.', "/"));
+            return diagnostic.with_help(format!(
+                "no module file was loaded for '{module}'; expected '{file}' under the module root"
+            ));
+        }
+        let prefix = format!("{}::", crate::project::normalize_path(module));
+        let candidates = self
+            .type_names
+            .iter()
+            .filter_map(|declared| declared.strip_prefix(&prefix))
+            .filter(|rest| !rest.contains("::") && !rest.contains('#'))
+            .collect::<Vec<_>>();
+        match crate::diagnostic::closest_name(name, candidates.iter().copied()) {
+            Some(suggestion) => diagnostic.with_help(format!(
+                "module '{module}' declares '{suggestion}'; did you mean '{suggestion}'?"
+            )),
+            None => diagnostic,
+        }
+    }
+
     /// Check a constructed field value against its declared annotation.
     fn check_field_value(
-        &self,
+        &mut self,
         owner: &str,
         field: &str,
         annotation: &str,
@@ -7731,11 +8904,16 @@ impl Lowerer {
         span: Span,
     ) -> Result<(), Diagnostic> {
         if let Some(expected) = self.resolve_type(annotation) {
+            // Register before rendering so a mismatch on `Box<Int>` prints the
+            // written argument list rather than `Box<unresolved>`.
+            self.register_annotation_type(annotation, expected);
             if !types_compatible(actual, expected) {
                 return Err(Diagnostic::error(
                     "NXL2001",
                     format!(
-                        "field '{field}' of '{owner}' has type {actual:?}, expected {expected:?}"
+                        "field '{field}' of '{owner}' has type {}, expected {}",
+                        self.describe_type(actual),
+                        self.describe_type(expected)
                     ),
                     span,
                 ));
@@ -7942,7 +9120,10 @@ impl Lowerer {
                     _ => {
                         return Err(Diagnostic::error(
                             "NXL2001",
-                            format!("operator is not valid for operand type {operand_type:?}"),
+                            format!(
+                                "operator is not valid for operand type {}",
+                                self.describe_type(operand_type)
+                            ),
                             expression.span,
                         ))
                     }
@@ -7963,6 +9144,23 @@ impl Lowerer {
                 operator,
                 right,
             } => {
+                // The operators the grammar accepts but the language has no
+                // semantics for are reported before their operands are
+                // lowered, so the diagnostic names the operator instead of
+                // the operand types it never had. The code stays `NXL2001`:
+                // the rejection happens during NIR lowering, before any
+                // backend, and that contract is pinned by the accepted
+                // regression suite.
+                if let Some(spelling) = unsupported_operator_spelling(*operator) {
+                    return Err(Diagnostic::error(
+                        "NXL2001",
+                        format!("operator '{spelling}' is not supported yet"),
+                        expression.span,
+                    )
+                    .with_help(
+                        "the operator is part of the grammar, but it has no semantics yet; remove it or use a supported one",
+                    ));
+                }
                 let left = self.expression(left)?;
                 let right = self.expression(right)?;
                 let left_type = erased_for_check(self.value_type(left));
@@ -7974,7 +9172,9 @@ impl Lowerer {
                     return Err(Diagnostic::error(
                         "NXL2001",
                         format!(
-                            "operator operands have incompatible types: {left_type:?} and {right_type:?}"
+                            "operator operands have incompatible types: {} and {}",
+                            self.describe_type(left_type),
+                            self.describe_type(right_type)
                         ),
                         expression.span,
                     ));
@@ -7999,8 +9199,7 @@ impl Lowerer {
                     {
                         // Dynamically-typed operands check at runtime; the
                         // static result stays Unknown unless both sides agree.
-                        if left_type == Type::Unknown || right_type == Type::Unknown
-                        {
+                        if left_type == Type::Unknown || right_type == Type::Unknown {
                             Type::Unknown
                         } else {
                             left_type
@@ -8048,11 +9247,16 @@ impl Lowerer {
                     {
                         Type::Bool
                     }
+                    // The operators the grammar accepts but the language has
+                    // no semantics for are reported above, before their
+                    // operands are lowered.
                     _ => {
                         return Err(Diagnostic::error(
                             "NXL2001",
                             format!(
-                                "operator is not valid for operand types {left_type:?} and {right_type:?}"
+                                "operator is not valid for operand types {} and {}",
+                                self.describe_type(left_type),
+                                self.describe_type(right_type)
                             ),
                             expression.span,
                         ))
@@ -8141,7 +9345,10 @@ impl Lowerer {
                 if index_type != Type::Int && !is_dynamic(index_type) {
                     return Err(Diagnostic::error(
                         "NXL2001",
-                        format!("array index has type {index_type:?}, expected Int"),
+                        format!(
+                            "array index has type {}, expected Int",
+                            self.describe_type(index_type)
+                        ),
                         index.span,
                     ));
                 }
@@ -8192,9 +9399,9 @@ impl Lowerer {
                                     );
                                 }
                                 None => {
-                                    return Err(Diagnostic::error(
-                                        "NXL2002",
-                                        format!("unknown type '{type_name}' in module '{module}'"),
+                                    return Err(self.unknown_module_type(
+                                        &module,
+                                        type_name,
                                         expression.span,
                                     ));
                                 }
@@ -8271,14 +9478,22 @@ impl Lowerer {
                 Ok(self.lower_field_get(object_id, name, ty, expression.span))
             }
             ExpressionKind::Object { type_name, fields } => {
-                let (written_base, explicit_arguments) = match type_name.find('<') {
-                    Some(open) if type_name.ends_with('>') => (
-                        &type_name[..open],
+                // A transparent alias is expanded where it is written, so
+                // `Pair<Int> { .. }` constructs the aliased `Box<Int>`.
+                let expanded = crate::hir::expand_type_aliases(
+                    type_name,
+                    &self.alias_targets,
+                    &self.current_type_parameters,
+                    0,
+                );
+                let (written_base, explicit_arguments) = match expanded.find('<') {
+                    Some(open) if expanded.ends_with('>') => (
+                        &expanded[..open],
                         Some(split_type_arguments(
-                            &type_name[open + 1..type_name.len() - 1],
+                            &expanded[open + 1..expanded.len() - 1],
                         )),
                     ),
-                    _ => (type_name.as_str(), None),
+                    _ => (expanded.as_str(), None),
                 };
                 let qualified = self.resolve_type_alias(written_base);
                 let declaration = find_type_declaration(&self.program, &qualified)
@@ -8377,9 +9592,11 @@ impl Lowerer {
                                 }
                                 let mut resolved = Vec::with_capacity(arguments.len());
                                 for argument in arguments {
-                                    resolved.push(
-                                        self.resolve_type_argument(argument, expression.span)?,
-                                    );
+                                    resolved.push(self.resolve_type_argument(
+                                        argument,
+                                        expression.span,
+                                        false,
+                                    )?);
                                 }
                                 (
                                     arguments
@@ -8427,9 +9644,11 @@ impl Lowerer {
                                     .collect::<Vec<_>>();
                                 let mut resolved = Vec::with_capacity(ordered.len());
                                 for argument in &ordered {
-                                    resolved.push(
-                                        self.resolve_type_argument(argument, expression.span)?,
-                                    );
+                                    resolved.push(self.resolve_type_argument(
+                                        argument,
+                                        expression.span,
+                                        false,
+                                    )?);
                                 }
                                 (ordered, resolved)
                             }
@@ -8447,14 +9666,18 @@ impl Lowerer {
                         let mut field_types = HashMap::new();
                         for (field, annotation, _, actual, value_span) in &provided {
                             let substituted = substitute_type_parameters(annotation, &bindings);
-                            let expected = self.resolve_type_argument(&substituted, *value_span)?;
+                            let expected =
+                                self.resolve_type_argument(&substituted, *value_span, false)?;
+                            self.register_annotation_type(&substituted, expected);
                             field_types.insert(field.clone(), expected);
                             if !types_compatible(*actual, expected) {
                                 return Err(Diagnostic::error(
                                     "NXL2001",
                                     format!(
-                                        "field '{field}' of '{written_base}<{}>' has type {actual:?}, expected {expected:?}",
-                                        argument_strings.join(", ")
+                                        "field '{field}' of '{written_base}<{}>' has type {}, expected {}",
+                                        argument_strings.join(", "),
+                                        self.describe_type(*actual),
+                                        self.describe_type(expected)
                                     ),
                                     *value_span,
                                 ));
@@ -8589,15 +9812,28 @@ impl Lowerer {
                     for argument in arguments {
                         lowered.push(self.expression(argument)?);
                     }
-                    self.check_dynamic_arguments(
-                        method,
-                        receiver_type,
-                        method,
-                        arguments,
-                        &lowered,
-                    )?;
+                    // The method's signature is resolved from the receiver's
+                    // type: a generic method is instantiated at the receiver's
+                    // type arguments, a plain method is used as declared.
+                    let call_types =
+                        self.method_call_types(receiver_type, method, expression.span)?;
+                    if let Some((parameters, _)) = &call_types {
+                        self.check_call_arguments(
+                            &format!("method '{method}'"),
+                            parameters,
+                            arguments,
+                            &lowered,
+                            expression.span,
+                        )?;
+                    }
                     let result = self.allocate();
                     let receiver_out = self.allocate();
+                    // A generic method's result type is the instantiated one,
+                    // so `let n: Int = box.get()` is checked against `Int`
+                    // rather than against the erased parameter.
+                    if let Some((_, return_type)) = &call_types {
+                        self.value_types.insert(result, *return_type);
+                    }
                     let instruction = Instruction::MethodCall {
                         result,
                         receiver_out,
@@ -8686,17 +9922,25 @@ impl Lowerer {
                         lowered_arguments.push(self.expression(arg)?);
                     }
                     self.check_indirect_arguments(
-                        "indirect call",
+                        "closure",
                         callee_id,
                         arguments,
                         &lowered_arguments,
                     )?;
                     let result = self.allocate();
+                    // A call through a closure value knows the closure's
+                    // declared result type; an unresolved target stays
+                    // dynamic.
+                    let return_type = self
+                        .closure_return_types
+                        .get(&callee_id)
+                        .copied()
+                        .unwrap_or(Type::Unknown);
                     let instruction = Instruction::CallIndirect {
                         result,
                         callee: callee_id,
                         arguments: lowered_arguments,
-                        return_type: Type::Unknown,
+                        return_type,
                         span: expression.span,
                     };
                     self.record_value_type(&instruction);
@@ -8782,17 +10026,25 @@ impl Lowerer {
                                 lowered_arguments.push(self.expression(arg)?);
                             }
                             self.check_indirect_arguments(
-                                name,
+                                &format!("'{name}'"),
                                 value,
                                 arguments,
                                 &lowered_arguments,
                             )?;
                             let result = self.allocate();
+                            // The call goes through a function value: its
+                            // result type is the closure's declared one when
+                            // the value is known, and dynamic otherwise.
+                            let return_type = self
+                                .closure_return_types
+                                .get(&value)
+                                .copied()
+                                .unwrap_or(Type::Unknown);
                             let instruction = Instruction::CallIndirect {
                                 result,
                                 callee: value,
                                 arguments: lowered_arguments,
-                                return_type: Type::Unknown,
+                                return_type,
                                 span: expression.span,
                             };
                             self.record_value_type(&instruction);
@@ -8824,11 +10076,7 @@ impl Lowerer {
                                 false,
                             );
                         }
-                        return Err(Diagnostic::error(
-                            "NXL2002",
-                            format!("use of undeclared function '{name}'"),
-                            callee.span,
-                        ));
+                        return Err(self.unknown_function(name, callee.span));
                     }
                 };
 
@@ -8995,6 +10243,27 @@ impl Lowerer {
                     )
                     .with_help("let the reference be initialised in its own 'let' declaration"));
                 }
+                // Assignment compatibility: the assigned value must fit the
+                // type the binding was declared with. A dynamic (unknown)
+                // declared type stays gradual.
+                let expected = self
+                    .binding_state(name)
+                    .and_then(|state| state.declared_type)
+                    .filter(|ty| !is_dynamic(*ty));
+                if let Some(expected) = expected {
+                    let actual = self.value_type(assigned_value);
+                    if !types_compatible(actual, expected) {
+                        return Err(Diagnostic::error(
+                            "NXL2001",
+                            format!(
+                                "cannot assign a value of type {} to '{name}' of type {}",
+                                self.describe_type(actual),
+                                self.describe_type(expected)
+                            ),
+                            expression.span,
+                        ));
+                    }
+                }
                 if self
                     .binding_state(name)
                     .map(|state| state.boxed)
@@ -9130,6 +10399,7 @@ impl Lowerer {
                     constraints: function.constraints.clone(),
                     parameters: function.parameters.clone(),
                     return_type: function.return_type.clone(),
+                    return_type_span: function.return_type_span,
                     body: function.body.clone(),
                     is_async: function.is_async,
                     span: function.span,
@@ -9142,6 +10412,21 @@ impl Lowerer {
 
                 let result = self.allocate();
                 self.closure_parameters.insert(result, declared);
+                // The closure's result type is the one its signature declares
+                // (or the one inferred for an unannotated closure), so a call
+                // through the closure value is not silently dynamic.
+                let closure_return = function
+                    .return_type
+                    .as_deref()
+                    .and_then(|annotation| self.resolve_type(annotation))
+                    .or_else(|| {
+                        self.signatures
+                            .iter()
+                            .find(|signature| signature.name == closure_name)
+                            .map(|signature| signature.return_type)
+                    })
+                    .unwrap_or(Type::Unknown);
+                self.closure_return_types.insert(result, closure_return);
                 let instruction = Instruction::MakeClosure {
                     result,
                     callee: closure_name,
@@ -9163,7 +10448,8 @@ impl Lowerer {
                     return Err(Diagnostic::error(
                         "NXL2001",
                         format!(
-                            "conditional expression condition has type {condition_type:?}, expected Bool"
+                            "conditional expression condition has type {}, expected Bool",
+                            self.describe_type(condition_type)
                         ),
                         condition.span,
                     ));
@@ -9199,16 +10485,17 @@ impl Lowerer {
                         expression.span,
                     ));
                 }
-                let result_type =
-                    unify_inferred_types(then_type, else_type).map_err(|()| {
-                        Diagnostic::error(
-                            "NXL2001",
-                            format!(
-                                "conditional branches have incompatible types {then_type:?} and {else_type:?}"
-                            ),
-                            expression.span,
-                        )
-                    })?;
+                let result_type = unify_inferred_types(then_type, else_type).map_err(|()| {
+                    Diagnostic::error(
+                        "NXL2001",
+                        format!(
+                            "conditional branches have incompatible types {} and {}",
+                            self.describe_type(then_type),
+                            self.describe_type(else_type)
+                        ),
+                        expression.span,
+                    )
+                })?;
 
                 let temporary = format!("__conditional_{}", self.conditional_counter);
                 self.conditional_counter += 1;
@@ -9240,6 +10527,88 @@ impl Lowerer {
                 self.record_value_type(&load);
                 self.instructions.push(load);
                 Ok(result)
+            }
+            ExpressionKind::Map(entries) => {
+                // Maps are String-keyed. The literal lowers to an `empty_map`
+                // call followed by one `insert` per entry, so no new NIR
+                // instruction and no new verifier case is needed.
+                let mut seen_keys: HashSet<String> = HashSet::new();
+                let mut lowered_keys = Vec::with_capacity(entries.len());
+                let mut lowered_values = Vec::with_capacity(entries.len());
+                let mut value_type: Option<Type> = None;
+                for (key_expression, value_expression) in entries {
+                    let key_id = self.expression(key_expression)?;
+                    let key_type = self.value_type(key_id);
+                    if key_type != Type::String && !is_dynamic(key_type) {
+                        return Err(Diagnostic::error(
+                            "NXL2001",
+                            format!(
+                                "map keys must be strings, found {}",
+                                self.describe_type(key_type)
+                            ),
+                            key_expression.span,
+                        ));
+                    }
+                    // A duplicate literal key is a compile-time error. A
+                    // computed key is only known at run time, where the last
+                    // entry wins (matching `insert`'s add-or-replace).
+                    if let ExpressionKind::String(text) = &key_expression.kind {
+                        if !seen_keys.insert(text.clone()) {
+                            return Err(Diagnostic::error(
+                                "NXL2001",
+                                format!("duplicate map key '{text}'"),
+                                key_expression.span,
+                            ));
+                        }
+                    }
+                    let value_id = self.expression(value_expression)?;
+                    let ty = self.value_type(value_id);
+                    if ty == Type::Void {
+                        return Err(Diagnostic::error(
+                            "NXL2006",
+                            "cannot store a void value in a map",
+                            expression.span,
+                        ));
+                    }
+                    if self.type_contains_reference(ty, 0) {
+                        return Err(Diagnostic::error(
+                            "NXL2017",
+                            "a map cannot hold a reference: references may not escape the borrow scope",
+                            expression.span,
+                        ));
+                    }
+                    if ty != Type::Unknown {
+                        match value_type {
+                            None => value_type = Some(ty),
+                            Some(known) => {
+                                let merged = self
+                                    .merge_collection_element(known, ty, "map literal")
+                                    .map_err(|message| {
+                                        Diagnostic::error("NXL2001", message, expression.span)
+                                    })?;
+                                value_type = Some(merged);
+                            }
+                        }
+                    }
+                    lowered_keys.push(key_id);
+                    lowered_values.push(value_id);
+                }
+                let map_type = self.map_type_for_value(value_type.unwrap_or(Type::Unknown));
+                let mut current = self.emit_builtin_instruction(
+                    "std::collections::empty_map",
+                    Vec::new(),
+                    Type::Map(0),
+                    expression.span,
+                );
+                for (key, value) in lowered_keys.into_iter().zip(lowered_values) {
+                    current = self.emit_builtin_instruction(
+                        "std::collections::insert",
+                        vec![current, key, value],
+                        map_type,
+                        expression.span,
+                    );
+                }
+                Ok(current)
             }
             _ => Err(Diagnostic::error(
                 "NXL2007",
@@ -9328,7 +10697,7 @@ impl Lowerer {
                 if self.pending_type_collision.is_none() {
                     let base_name = self
                         .type_name_by_identity(base)
-                        .unwrap_or_else(|| format!("type#{base:08X}"));
+                        .unwrap_or_else(|| "[unresolved type]".to_owned());
                     let existing = existing
                         .iter()
                         .map(|ty| self.describe_type(*ty))
@@ -9343,7 +10712,7 @@ impl Lowerer {
                         Diagnostic::error(
                             "NXL3002",
                             format!(
-                                "type identity collision: '{base_name}<{existing}>' and '{base_name}<{incoming}>' share the same fingerprint #{fingerprint:08X}"
+                                "type identity collision: '{base_name}<{existing}>' and '{base_name}<{incoming}>' share the same instance fingerprint"
                             ),
                             Span::default(),
                         )
@@ -9352,7 +10721,6 @@ impl Lowerer {
                         ),
                     );
                 }
-                return;
             }
             None => {
                 self.instance_arguments.insert(key, arguments.to_vec());
@@ -9441,6 +10809,31 @@ impl Lowerer {
                 self.identity_types.entry(ok_id).or_insert(resolved[0]);
                 self.identity_types.entry(error_id).or_insert(resolved[1]);
             }
+            Type::Map(id) => {
+                let Some(open) = annotation.find('<') else {
+                    return;
+                };
+                if !annotation.ends_with('>') {
+                    return;
+                }
+                let names = split_type_arguments(&annotation[open + 1..annotation.len() - 1]);
+                if names.len() != 2 {
+                    return;
+                }
+                let mut resolved = Vec::with_capacity(2);
+                for name in &names {
+                    let Some(argument) = self.resolve_type(name) else {
+                        return;
+                    };
+                    self.register_annotation_type(name, argument);
+                    resolved.push(argument);
+                }
+                // The fingerprint is one-way, so only keep the arguments when
+                // they actually reconstruct the identity of this annotation.
+                if map_identity(resolved[0], resolved[1]) == id {
+                    self.map_arguments.insert(id, (resolved[0], resolved[1]));
+                }
+            }
             _ => {}
         }
     }
@@ -9463,6 +10856,12 @@ impl Lowerer {
                     for argument in arguments {
                         self.register_type_identities(argument);
                     }
+                }
+            }
+            Type::Map(id) => {
+                if let Some((key, value)) = self.map_arguments.get(&id).copied() {
+                    self.register_type_identities(key);
+                    self.register_type_identities(value);
                 }
             }
             _ => {}
@@ -9751,6 +11150,7 @@ impl Lowerer {
                     probe.current_function_return_type = None;
                     probe.current_return_types.clear();
                     probe.current_type_parameters.clear();
+                    probe.current_constraints.clear();
                     probe.in_loop = false;
                     probe.loop_depth = 0;
                     probe.try_stack.clear();
@@ -9874,19 +11274,27 @@ impl Lowerer {
                     .unwrap_or_else(|| "unresolved".to_owned());
                 format!("Result<{ok}, {error}>")
             }
-            Type::Map(_) => "Map<...>".to_owned(),
+            Type::Map(0) => "Map<...>".to_owned(),
+            Type::Map(id) => match self.map_arguments.get(&id) {
+                Some((key, value)) => format!(
+                    "Map<{}, {}>",
+                    self.describe_type(*key),
+                    self.describe_type(*value)
+                ),
+                None => "Map<...>".to_owned(),
+            },
             Type::Tuple(_) => "tuple".to_owned(),
             Type::Generic(id) | Type::Struct(id) | Type::Enum(id) | Type::Function(id) => self
                 .type_name_by_identity(id)
-                .unwrap_or_else(|| format!("type#{id:08X}")),
+                .unwrap_or_else(|| "[unresolved type]".to_owned()),
             Type::ForeignHandle(id) => self
                 .type_name_by_identity(id)
                 .map(|name| format!("{name} handle"))
-                .unwrap_or_else(|| format!("handle#{id:08X}")),
+                .unwrap_or_else(|| "[unresolved handle]".to_owned()),
             Type::Instance(base, fingerprint) => {
                 let base_name = self
                     .type_name_by_identity(base)
-                    .unwrap_or_else(|| format!("type#{base:08X}"));
+                    .unwrap_or_else(|| "[unresolved type]".to_owned());
                 match self.resolve_instance_arguments(base, fingerprint) {
                     Some(arguments) => format!(
                         "{base_name}<{}>",
@@ -9945,6 +11353,15 @@ impl Lowerer {
                 let _ = id;
                 None
             }
+            Type::Map(0) => None,
+            Type::Map(id) => {
+                let (key, value) = self.map_arguments.get(&id).copied()?;
+                Some(format!(
+                    "Map<{}, {}>",
+                    self.type_to_annotation(key)?,
+                    self.type_to_annotation(value)?
+                ))
+            }
             _ => None,
         }
     }
@@ -9996,8 +11413,12 @@ pub(crate) fn type_from_name_scoped(
         "Void" => Some(Type::Void),
         _ => {
             // Imported and own-module types resolve before structural parsing.
+            // The alias table also names imported functions, so a type is only
+            // recognised when a declaration actually backs the alias.
             if let Some(qualified) = aliases.get(name) {
-                return Some(Type::Generic(nominal_identity(qualified)));
+                if is_declared(qualified) || is_declared(name) {
+                    return Some(Type::Generic(nominal_identity(qualified)));
+                }
             }
             if let Some(inner) = name.strip_prefix('&') {
                 let (mutable, target) = inner
@@ -10033,11 +11454,11 @@ pub(crate) fn type_from_name_scoped(
             }
             // A plain (non-instantiated) nominal type: bare, imported, or
             // written as `app::math::Name` / `app.math.Name`.
-            let resolved_name = aliases.get(name).cloned().unwrap_or_else(|| name.to_owned());
-            if aliases.contains_key(name)
-                || is_declared(name)
-                || is_declared(&resolved_name)
-            {
+            let resolved_name = aliases
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| name.to_owned());
+            if is_declared(name) || is_declared(&resolved_name) {
                 return Some(Type::Generic(nominal_identity(&resolved_name)));
             }
             let open = name.find('<')?;
@@ -10064,7 +11485,11 @@ pub(crate) fn type_from_name_scoped(
             }
             // A type declared in this module shadows the builtin spelling, so
             // the container names are not reserved globally.
-            let user_declared = is_declared(constructor) || aliases.contains_key(constructor);
+            let qualified_constructor = aliases
+                .get(constructor)
+                .cloned()
+                .unwrap_or_else(|| constructor.to_owned());
+            let user_declared = is_declared(constructor) || is_declared(&qualified_constructor);
             if !user_declared {
                 match (constructor, arguments.as_slice()) {
                     ("Array", [_]) | ("List", [_]) => {
@@ -10189,6 +11614,31 @@ fn is_primitive_type_name(name: &str) -> bool {
     matches!(name, "Int" | "Float" | "Bool" | "String" | "Void")
 }
 
+/// The source spelling of an operator the grammar accepts but the language
+/// has no semantics for. `None` for every operator that is implemented.
+fn unsupported_operator_spelling(operator: BinaryOperator) -> Option<&'static str> {
+    match operator {
+        BinaryOperator::BitAnd => Some("&"),
+        BinaryOperator::BitOr => Some("|"),
+        BinaryOperator::BitXor => Some("^"),
+        BinaryOperator::ShiftLeft => Some("<<"),
+        BinaryOperator::ShiftRight => Some(">>"),
+        BinaryOperator::In => Some("in"),
+        BinaryOperator::Is => Some("is"),
+        BinaryOperator::Range => Some(".."),
+        _ => None,
+    }
+}
+
+/// Whether a written type annotation names `parameter` as a whole
+/// identifier. Identifiers are compared whole, so `T` does not match `Task`
+/// or the base name of `Box<T>`.
+fn annotation_mentions_type_parameter(annotation: &str, parameter: &str) -> bool {
+    annotation
+        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .any(|identifier| identifier == parameter)
+}
+
 /// Replace identifier tokens that name type parameters with their written
 /// type arguments. Identifiers are scanned whole, so substituting `T` does
 /// not corrupt `Task<T>` or `Type`.
@@ -10309,7 +11759,7 @@ impl std::fmt::Display for Module {
 /// `None` means the built-in takes any number of arguments, `Some(n)` that it
 /// takes exactly `n`. These must stay in step with the runtimes: the VM's
 /// `call_function`, and the prelude each backend emits. Stdlib builtins
-/// (`std::math::sqrt`, …) carry their arity in the `stdlib` spec table.
+/// (`std::math::sqrt`, ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦) carry their arity in the `stdlib` spec table.
 fn builtin_arity(name: &str) -> Option<Option<usize>> {
     match name {
         "print" => Some(None),

@@ -3,13 +3,50 @@
 //! Each test names the work package it protects. Cross-backend tests execute
 //! the same NIR module on the VM and through the JavaScript runtime, so parity
 //! claims are behavioural rather than structural.
+//!
+//! Gate 1 defect traceability (the original D1-D9 numbering):
+//!
+//! - D1 — builtin generic arity checked before user declarations:
+//!   `wp2_user_defined_result_is_valid_as_an_explicit_argument`,
+//!   `wp2_user_defined_two_parameter_array_is_valid_explicitly`,
+//!   `wp2_non_generic_user_option_is_valid_explicitly`,
+//!   `wp2_builtin_arity_diagnostics_remain_accurate`
+//! - D2 — cross-module implementation resolution:
+//!   `wp3_imported_trait_struct_and_impl_satisfy_a_bound`,
+//!   `wp3_entry_impl_for_an_imported_type_is_resolved`,
+//!   `wp3_missing_implementation_is_still_rejected`
+//! - D3 — dotted and `::` type identity inconsistency:
+//!   `wp1_dotted_and_module_alias_types_are_one_identity`
+//! - D4 — generic parameter and nominal type identity collision:
+//!   `wp4_generic_parameter_identity_is_not_a_nominal_type_identity`
+//! - D5 — generic instance fingerprint collision:
+//!   `wp4_instance_fingerprint_collision_fails_closed`
+//! - D6 — runtime catch-dispatch inconsistency:
+//!   `wp5_catch_parity_int_bool_string_array_and_struct`,
+//!   `wp5_module_qualified_struct_catch_matches_in_both_backends`,
+//!   `wp5_unsupported_catch_annotations_are_rejected_at_compile_time`
+//! - D7 — generic aliases in explicit type arguments:
+//!   `wp2_generic_aliases_are_expanded_in_explicit_arguments`
+//! - D8 — unreadable internal type diagnostics:
+//!   `wp6_call_diagnostics_render_source_level_type_names`,
+//!   `wp6_field_and_variant_diagnostics_render_source_level_type_names`,
+//!   `wp6_verifier_diagnostics_render_source_level_type_names`
+//! - D9 — declaration hash collision handling:
+//!   `wp4_declaration_hash_collision_is_an_explicit_collision_not_a_duplicate`
+//!
+//! Additional Gate 2 findings, reported separately and not renumbered:
+//! `wp1_nested_generic_annotations_preserve_identity`,
+//! `wp4_user_type_named_int_is_rejected_declaration_is_reserved`,
+//! `wp4_reference_identities_distinguish_primitive_and_parameter`,
+//! `wp7_nominal_aliases_are_transparent_for_values`,
+//! `wp7_tuple_values_remain_unsupported_and_fail_closed`.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use nxl_compiler::{
     compile_to_nir,
-    nir::{Module, Type},
+    nir::{Instruction, Module, Type},
     runtime::{self, Runtime},
     source::SourceFile,
 };
@@ -18,11 +55,7 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn scratch(name: &str) -> PathBuf {
     let id = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!(
-        "nxl_gate2_{name}_{}_{}",
-        std::process::id(),
-        id
-    ));
+    let dir = std::env::temp_dir().join(format!("nxl_gate2_{name}_{}_{}", std::process::id(), id));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src/app")).unwrap();
     dir
@@ -38,8 +71,7 @@ fn compile_ok(name: &str, source: &str) -> Module {
 }
 
 fn compile_err(name: &str, source: &str) -> nxl_compiler::diagnostic::Diagnostic {
-    compile_to_nir(&SourceFile::new(name, source))
-        .expect_err("program should be rejected")
+    compile_to_nir(&SourceFile::new(name, source)).expect_err("program should be rejected")
 }
 
 fn vm_output(module: &Module) -> Vec<String> {
@@ -281,16 +313,23 @@ fn wp4_generic_parameter_identity_is_not_a_nominal_type_identity() {
 }
 
 #[test]
-fn wp4_user_type_named_int_is_not_the_primitive() {
+fn wp4_user_type_named_int_is_rejected_declaration_is_reserved() {
     let diagnostic = compile_err(
         "wp4_int.nxl",
         r#"
             struct Int { value: Int }
-            fn take(x: Int) -> Int { return x }
-            print(take(Int { value: 1 }).value);
+            print(1);
         "#,
     );
-    assert_eq!(diagnostic.code, "NXL2001");
+    assert_eq!(diagnostic.code, "NXL3003");
+    assert!(
+        diagnostic.message.contains("reserved"),
+        "{}",
+        diagnostic.message
+    );
+
+    let alias = compile_err("wp4_int_alias.nxl", r#"type Int = Bool; print(true);"#);
+    assert_eq!(alias.code, "NXL3003");
 }
 
 #[test]
@@ -311,11 +350,7 @@ fn wp4_reference_identities_distinguish_primitive_and_parameter() {
     let (_, b) = signature.parameters[1];
     let (_, c) = signature.parameters[2];
     match (a, b, c) {
-        (
-            Type::Reference(a, false),
-            Type::Reference(b, false),
-            Type::Reference(c, true),
-        ) => {
+        (Type::Reference(a, false), Type::Reference(b, false), Type::Reference(c, true)) => {
             assert_ne!(a, b, "&Int and &T must not share a target identity");
             assert_eq!(b, c, "&T and &mut T point at the same target");
             assert_ne!(
@@ -349,6 +384,11 @@ fn wp4_declaration_hash_collision_is_an_explicit_collision_not_a_duplicate() {
         "a hash collision must not masquerade as a duplicate declaration: {}",
         diagnostic.message
     );
+    assert!(
+        !diagnostic.message.contains("type#") && !diagnostic.message.contains("identity #"),
+        "a collision diagnostic must not expose an internal identity: {}",
+        diagnostic.message
+    );
 }
 
 #[test]
@@ -376,6 +416,11 @@ fn wp4_instance_fingerprint_collision_fails_closed() {
         "{}",
         diagnostic.message
     );
+    assert!(
+        !diagnostic.message.contains("fingerprint #"),
+        "an instance collision must not expose the fingerprint hash: {}",
+        diagnostic.message
+    );
 }
 
 // ── WP-5: runtime type names and catch parity ────────────────────────────────
@@ -390,6 +435,7 @@ fn wp5_catch_parity_int_bool_string_array_and_struct() {
             try { throw "boom"; } catch e: String { print("string"); }
             try { throw [1, 2]; } catch e: Array { print("array"); }
             try { throw AppError { code: 7 }; } catch e: AppError { print("struct"); }
+            try { throw 1.0; } catch e: Int { print("whole-float-is-int"); }
         "#,
     );
 }
@@ -439,6 +485,8 @@ fn wp5_unsupported_catch_annotations_are_rejected_at_compile_time() {
     );
     assert_eq!(generic.code, "NXL2014");
 
+    // A user `struct Int` is now rejected at declaration time (NXL3003), so a
+    // primitive-shadowing declaration can never reach catch position.
     let shadow = compile_err(
         "wp5_shadow.nxl",
         r#"
@@ -446,11 +494,72 @@ fn wp5_unsupported_catch_annotations_are_rejected_at_compile_time() {
             try { throw Int { value: 1 }; } catch e: Int { print("i"); }
         "#,
     );
-    assert_eq!(shadow.code, "NXL2014");
-    assert!(
-        shadow.message.contains("shadows a primitive"),
-        "{}",
-        shadow.message
+    assert_eq!(shadow.code, "NXL3003");
+}
+
+#[test]
+fn wp5_numeric_runtime_identity_matches_both_backends() {
+    // Part D evidence: integer literals, whole-number float literals, arithmetic
+    // results, and the catch decisions they produce. Both backends are asserted
+    // against the same explicit output, not merely against each other.
+    let source = r#"
+        print(1);
+        print(1.0);
+        print(1.5);
+        print(2.0 + 3.0);
+        print(4.0 / 2.0);
+        print(3.0 / 2.0);
+        try { throw 1; } catch e: Int { print("int"); }
+        try { throw 1.0; } catch e: Int { print("whole-float"); }
+        try { throw 1.5; } catch e: Int { print("fractional-int"); } catch e { print("fractional-bare"); }
+        try { throw 2.0 + 3.0; } catch e: Int { print("arith-whole"); }
+        try { throw 3.0 / 2.0; } catch e: Int { print("arith-fractional-int"); } catch e { print("arith-fractional-bare"); }
+    "#;
+    let expected = vec![
+        "1",
+        "1",
+        "1.5",
+        "5",
+        "2",
+        "1.5",
+        "int",
+        "whole-float",
+        "fractional-bare",
+        "arith-whole",
+        "arith-fractional-bare",
+    ];
+    let module = compile_ok("wp5_numeric.nxl", source);
+    assert_eq!(
+        vm_output(&module),
+        expected,
+        "the VM changed numeric runtime identity"
+    );
+    if Runtime::node_available() {
+        let js =
+            runtime::run_module(&module).expect("the JavaScript backend should run the module");
+        let js: Vec<String> = js.stdout.lines().map(str::to_owned).collect();
+        assert_eq!(
+            js, expected,
+            "the JavaScript backend changed numeric runtime identity"
+        );
+    }
+}
+
+#[test]
+fn wp5_static_int_and_float_distinction_is_preserved() {
+    // Runtime identity for numbers is value-based, but static typing still
+    // distinguishes Int and Float and rejects implicit conversions.
+    assert_eq!(
+        compile_err("wp5_int_as_float.nxl", "let x: Float = 1; print(x);").code,
+        "NXL2001"
+    );
+    assert_eq!(
+        compile_err("wp5_float_as_int.nxl", "let x: Int = 1.0; print(x);").code,
+        "NXL2001"
+    );
+    assert_eq!(
+        compile_err("wp5_mixed_arithmetic.nxl", "print(1 + 2.5);").code,
+        "NXL2001"
     );
 }
 
@@ -484,13 +593,192 @@ fn wp6_call_diagnostics_render_source_level_type_names() {
     );
 }
 
+#[test]
+fn wp6_field_and_variant_diagnostics_render_source_level_type_names() {
+    let field = compile_err(
+        "wp6_field_diag.nxl",
+        r#"
+            struct Box<T> { value: T }
+            struct Holder { boxed: Box<Int> }
+            let h: Holder = Holder { boxed: Box<String> { value: "x" } };
+            print(1);
+        "#,
+    );
+    assert_eq!(field.code, "NXL2001");
+    assert!(
+        field.message.contains("Box<Int>") && field.message.contains("Box<String>"),
+        "field diagnostic should render both source types: {}",
+        field.message
+    );
+    assert!(
+        !field.message.contains("unresolved") && !field.message.contains("Instance("),
+        "field diagnostic leaked an unresolved identity: {}",
+        field.message
+    );
+
+    let variant = compile_err(
+        "wp6_variant_diag.nxl",
+        r#"
+            struct Box<T> { value: T }
+            enum Wrapped { Value(Box<Int>) }
+            let w = Wrapped.Value(Box<String> { value: "x" });
+            print(1);
+        "#,
+    );
+    assert_eq!(variant.code, "NXL2001");
+    assert!(
+        variant.message.contains("Box<Int>") && variant.message.contains("Box<String>"),
+        "variant diagnostic should render both source types: {}",
+        variant.message
+    );
+    assert!(
+        !variant.message.contains("unresolved") && !variant.message.contains("Instance("),
+        "variant diagnostic leaked an unresolved identity: {}",
+        variant.message
+    );
+
+    // Nested generic arguments keep their full written form in diagnostics.
+    let nested = compile_err(
+        "wp6_nested_diag.nxl",
+        r#"
+            struct Box<T> { value: T }
+            struct Holder { boxed: Box<Box<Int>> }
+            let h: Holder = Holder { boxed: Box<Box<String>> { value: Box<String> { value: "x" } } };
+            print(1);
+        "#,
+    );
+    assert_eq!(nested.code, "NXL2001");
+    assert!(
+        nested.message.contains("Box<Box<Int>>") && nested.message.contains("Box<Box<String>>"),
+        "nested generic diagnostic should render the full source types: {}",
+        nested.message
+    );
+    assert!(
+        !nested.message.contains("Instance(") && !nested.message.contains("unresolved"),
+        "nested generic diagnostic leaked an internal identity: {}",
+        nested.message
+    );
+}
+
+#[test]
+fn wp6_verifier_diagnostics_render_source_level_type_names() {
+    // The post-lowering verifier has no Lowerer identity tables, only the
+    // module's type definitions, so its rendering path is separate. Poison an
+    // already-validated array index with a struct value to force a verifier
+    // error and inspect the message.
+    fn poison_index(
+        mut module: Module,
+        wanted: fn(&Type) -> bool,
+    ) -> nxl_compiler::diagnostic::Diagnostic {
+        let poisoned_value = module
+            .functions
+            .iter()
+            .flat_map(|function| function.basic_blocks.iter())
+            .flat_map(|block| block.instructions.iter())
+            .find_map(|instruction| match instruction {
+                Instruction::StructNew { result, ty, .. } if wanted(ty) => Some(*result),
+                _ => None,
+            })
+            .expect("the probe requires a constructed struct value");
+        let mut poisoned = false;
+        for function in &mut module.functions {
+            for block in &mut function.basic_blocks {
+                for instruction in &mut block.instructions {
+                    if let Instruction::IndexGet { index, .. } = instruction {
+                        *index = poisoned_value;
+                        poisoned = true;
+                    }
+                }
+            }
+        }
+        assert!(poisoned, "the probe requires an array index read");
+        module
+            .verify()
+            .expect_err("a struct value cannot index an array")
+    }
+
+    let source = r#"
+        struct Flag { on: Bool }
+        struct Box<T> { value: T }
+        fn main() {
+            let flag = Flag { on: true };
+            let boxed: Box<Int> = Box<Int> { value: 1 };
+            let values = [1, 2];
+            print(values[0]);
+        }
+    "#;
+
+    let nominal = poison_index(compile_ok("wp6_verifier_nominal.nxl", source), |ty| {
+        matches!(*ty, Type::Generic(_))
+    });
+    assert_eq!(nominal.code, "NXL3001");
+    assert!(
+        nominal.message.contains("Flag"),
+        "verifier should render the nominal source type: {}",
+        nominal.message
+    );
+    assert!(
+        !nominal.message.contains("Generic(") && !nominal.message.contains("type#"),
+        "verifier leaked an internal identity: {}",
+        nominal.message
+    );
+
+    let instance = poison_index(compile_ok("wp6_verifier_instance.nxl", source), |ty| {
+        matches!(*ty, Type::Instance(_, _))
+    });
+    assert_eq!(instance.code, "NXL3001");
+    assert!(
+        instance.message.contains("Box<") && instance.message.contains("Int"),
+        "verifier should render the generic base and the argument it knows: {}",
+        instance.message
+    );
+    assert!(
+        !instance.message.contains("Instance(") && !instance.message.contains("type#"),
+        "verifier leaked an internal identity: {}",
+        instance.message
+    );
+}
+
+// ── D7 (generic aliases) and the nominal-alias finding ───────────────────────
+
+#[test]
+fn wp7_nominal_aliases_are_transparent_for_values() {
+    let module = compile_ok(
+        "wp7_alias_transparent.nxl",
+        r#"
+            type UserId = Int
+            fn main() { let id: UserId = 5; print(id); }
+        "#,
+    );
+    assert_eq!(vm_output(&module), vec!["5"]);
+}
+
+#[test]
+fn wp2_generic_aliases_are_expanded_in_explicit_arguments() {
+    let module = compile_ok(
+        "wp2_generic_alias.nxl",
+        r#"
+            struct Box<T> { value: T }
+            type Pair<T> = Box<T>
+            fn identity<T>(x: T) -> T { return x }
+            let b = Box<Int> { value: 1 };
+            let c = identity<Pair<Int>>(b);
+            print(c.value);
+        "#,
+    );
+    assert_eq!(vm_output(&module), vec!["1"]);
+}
+
 // ── WP-7: documented intentional limitations ────────────────────────────────
 
 #[test]
-fn wp7_tuple_annotation_remains_unsupported_runtime_surface() {
+fn wp7_tuple_values_remain_unsupported_and_fail_closed() {
+    // Tuple *annotations* are accepted for resolution, but tuple values and
+    // tuple runtime support are documented limitations. Constructing one must
+    // fail rather than silently producing an untyped value.
     let result = compile_to_nir(&SourceFile::new(
         "wp7_tuple.nxl",
-        "fn f(x: (Int, Int)) -> Int { return 1 } print(1);",
+        "let t: (Int, Int) = (1, 2); print(1);",
     ));
     assert!(
         result.is_err(),

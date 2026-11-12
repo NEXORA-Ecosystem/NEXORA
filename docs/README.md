@@ -16,6 +16,8 @@
 | [Web Applications](20-web-applications.md) | Routes in `nxl.toml`, `.nxlhtml` pages, bindings, layouts, forms, response headers |
 | [Mobile (Android)](25-mobile.md) | `new mobile`, `[mobile]` customisation, APK builds, devices, signing, limits |
 | [Manifest spec](24-nxl-toml.md) | every `nxl.toml` section, key, default, and refusal |
+| [Diagnostics reference](26-diagnostics.md) | every diagnostic code, the location contract, the JSON shape |
+| [Language conformance](../specifications/language-conformance.md) | every accepted construct, its status and its evidence |
 | [WebAssembly backend](23-webassembly.md) | `target = "wasm"`, the scalar subset, host imports, VM divergences |
 | [NUI Universal UI](08-nui.md) | P18 |
 | [NXP Package Manager](09-nxp.md) | P13, path dependencies, local registry, honesty rules |

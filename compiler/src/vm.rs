@@ -1953,6 +1953,10 @@ pub enum Value {
     String(String),
     Boolean(bool),
     Array(Vec<Value>),
+    /// A String-keyed map produced by the `std::collections` map builtins
+    /// (`empty_map`, `insert`, a map literal). Kept distinct from
+    /// `Value::Object` so a user struct named `Map` is not conflated with it.
+    Map(Vec<(String, Value)>),
     Object {
         type_name: String,
         fields: Vec<(String, Value)>,
@@ -1974,6 +1978,17 @@ pub enum Value {
     Unit,
 }
 
+/// Order-independent map equality: two maps are equal when they have the same
+/// keys with equal values, regardless of insertion order.
+fn maps_equal(a: &[(String, Value)], b: &[(String, Value)]) -> bool {
+    a.len() == b.len()
+        && a.iter().all(|(key, value)| {
+            b.iter()
+                .find(|(other, _)| other == key)
+                .is_some_and(|(_, other)| other == value)
+        })
+}
+
 /// Structural equality; tasks and channels compare by identity.
 impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
@@ -1983,6 +1998,9 @@ impl PartialEq for Value {
             (Value::String(a), Value::String(b)) => a == b,
             (Value::Boolean(a), Value::Boolean(b)) => a == b,
             (Value::Array(a), Value::Array(b)) => a == b,
+            // Maps compare by content, not insertion order: two maps with the
+            // same keys and equal values are equal.
+            (Value::Map(a), Value::Map(b)) => maps_equal(a, b),
             (
                 Value::Object {
                     type_name: a_type,
@@ -2279,6 +2297,16 @@ impl fmt::Display for Value {
                 }
                 write!(f, "]")
             }
+            Value::Map(pairs) => {
+                write!(f, "Map {{ ")?;
+                for (index, (name, value)) in pairs.iter().enumerate() {
+                    if index > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{name}: {value}")?;
+                }
+                write!(f, " }}")
+            }
             Value::Object { type_name, fields } => {
                 write!(f, "{} {{ ", short_type_name(type_name))?;
                 for (index, (name, value)) in fields.iter().enumerate() {
@@ -2472,6 +2500,58 @@ impl Vm {
         }
     }
 
+    /// `std::collections::map` and `std::collections::filter`: the two
+    /// collection operations that call an NXL function value.
+    ///
+    /// `map` applies the function to every element and returns a new list of
+    /// the results; `filter` keeps the elements the function accepts. Both
+    /// leave the original list untouched, because NXL copies on assignment.
+    fn call_collection_function(
+        &mut self,
+        name: &str,
+        args: Vec<Value>,
+    ) -> Result<(Value, Value), VmFault> {
+        if args.len() != 2 {
+            return Err(VmFault::Throw(Value::String(format!(
+                "'{name}' expects 2 arguments, got {}",
+                args.len()
+            ))));
+        }
+        let Value::Array(items) = args[0].clone() else {
+            return Err(VmFault::Throw(Value::String(format!(
+                "'{name}' expects a list as its first argument"
+            ))));
+        };
+        let Value::Closure {
+            name: function,
+            captures,
+        } = args[1].clone()
+        else {
+            return Err(VmFault::Throw(Value::String(format!(
+                "'{name}' expects a function as its second argument"
+            ))));
+        };
+        let mut results = Vec::with_capacity(items.len());
+        for item in items {
+            let mut call_args = captures.clone();
+            call_args.push(item.clone());
+            let (value, _) = self.call_function(&function, call_args)?;
+            if name == "std::collections::filter" {
+                let Value::Boolean(flag) = value else {
+                    return Err(VmFault::Throw(Value::String(format!(
+                        "'{name}' expects a function returning Bool"
+                    ))));
+                };
+                if flag {
+                    results.push(item);
+                }
+            } else {
+                results.push(value);
+            }
+        }
+        Ok((Value::Array(results), Value::Unit))
+    }
+
     /// Call a function chunk. Returns the return value plus the final value
     /// of the callee's first local (its `self` for methods).
     fn call_function(&mut self, name: &str, args: Vec<Value>) -> Result<(Value, Value), VmFault> {
@@ -2512,6 +2592,13 @@ impl Vm {
                 Value::String(crate::html::strip_tags(&argument.to_string())),
                 Value::Unit,
             ));
+        }
+
+        // Collections that call an NXL function value. These live in the VM
+        // because only a runtime can call a closure: the Rust standard
+        // library has no way back into an NXL function.
+        if name == "std::collections::map" || name == "std::collections::filter" {
+            return self.call_collection_function(name, args);
         }
 
         // Standard-library functions (`std::strings::*`, `std::math::*`).
@@ -3153,6 +3240,16 @@ impl Vm {
                                 }
                             }
                         }
+                        Value::Map(pairs) => match pairs.iter().find(|(field, _)| field == &name) {
+                            Some((_, value)) => self.stack.push(value.clone()),
+                            None => {
+                                let value = Value::String(format!("unknown field '{name}'"));
+                                match self.handle_throw(depth, value) {
+                                    Ok(()) => {}
+                                    Err(value) => return Err(VmFault::Throw(value)),
+                                }
+                            }
+                        },
                         object => {
                             let value =
                                 Value::String(format!("cannot read field '{name}' on {object}"));
@@ -3311,6 +3408,23 @@ impl Vm {
                             }
                             self.stack.push(Value::Integer(position as i64 + 1));
                         }
+                        // A map yields its keys in insertion order.
+                        Value::Map(pairs) => {
+                            match pairs
+                                .get(position)
+                                .map(|(key, _)| Value::String(key.clone()))
+                            {
+                                Some(key) => {
+                                    self.stack.push(key);
+                                    self.stack.push(Value::Boolean(true));
+                                }
+                                None => {
+                                    self.stack.push(Value::Unit);
+                                    self.stack.push(Value::Boolean(false));
+                                }
+                            }
+                            self.stack.push(Value::Integer(position as i64 + 1));
+                        }
                         iterable => {
                             let value = Value::String(format!("{iterable} is not iterable"));
                             match self.handle_throw(depth, value) {
@@ -3415,10 +3529,15 @@ fn task_method(shared: &TaskShared, method: &str, args: &[Value]) -> Result<Valu
 fn type_name_of(value: &Value) -> &str {
     match value {
         Value::Integer(_) => "Int",
+        // JavaScript numbers cannot distinguish a whole-number float from an
+        // Int. The VM follows the same rule so runtime type-name dispatch
+        // (`catch e: Int`) is identical on both backends.
+        Value::Float(value) if value.fract() == 0.0 => "Int",
         Value::Float(_) => "Float",
         Value::Boolean(_) => "Bool",
         Value::String(_) => "String",
         Value::Array(_) => "Array",
+        Value::Map(_) => "Map",
         Value::Object { type_name, .. } => type_name,
         Value::Enum { type_name, .. } => type_name,
         Value::Task(_) => "Task",
@@ -3526,6 +3645,8 @@ fn eval_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Value, String> {
         // Comparisons — composite values compare structurally.
         (BinaryOp::Eq, Value::Array(a), Value::Array(b)) => Ok(Value::Boolean(a == b)),
         (BinaryOp::Ne, Value::Array(a), Value::Array(b)) => Ok(Value::Boolean(a != b)),
+        (BinaryOp::Eq, Value::Map(a), Value::Map(b)) => Ok(Value::Boolean(maps_equal(&a, &b))),
+        (BinaryOp::Ne, Value::Map(a), Value::Map(b)) => Ok(Value::Boolean(!maps_equal(&a, &b))),
         (
             BinaryOp::Eq,
             Value::Object {
@@ -3888,6 +4009,13 @@ fn value_to_nxl(value: &Value) -> Result<crate::stdlib::NxlValue, VmFault> {
             }
             NxlValue::List(items)
         }
+        Value::Map(pairs) => {
+            let mut converted = Vec::with_capacity(pairs.len());
+            for (key, value) in pairs {
+                converted.push((key.clone(), value_to_nxl(value)?));
+            }
+            NxlValue::Map(converted)
+        }
         Value::Object { fields, .. } => {
             let mut pairs = Vec::with_capacity(fields.len());
             for (key, field) in fields {
@@ -3914,12 +4042,11 @@ fn nxl_to_value(value: crate::stdlib::NxlValue) -> Value {
         NxlValue::Float(n) => Value::Float(n),
         NxlValue::Str(s) => Value::String(s),
         NxlValue::List(items) => Value::Array(items.into_iter().map(nxl_to_value).collect()),
-        NxlValue::Map(pairs) => Value::Object {
-            type_name: "Map".to_owned(),
-            fields: pairs
+        NxlValue::Map(pairs) => Value::Map(
+            pairs
                 .into_iter()
                 .map(|(key, value)| (key, nxl_to_value(value)))
                 .collect(),
-        },
+        ),
     }
 }

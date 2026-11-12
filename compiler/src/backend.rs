@@ -235,13 +235,13 @@ impl<'m> JsBackend<'m> {
         // Runtime type names for annotated catch dispatch (phase 1 errors).
         writeln!(
             self.out,
-            "function __nxl_typename(v) {{ if (Array.isArray(v)) return \"Array\"; if (v && typeof v.__nxl_type === \"string\") return v.__nxl_type; if (typeof v === \"number\") return Number.isInteger(v) ? \"Int\" : \"Float\"; if (typeof v === \"boolean\") return \"Bool\"; if (typeof v === \"string\") return \"String\"; if (v === undefined || v === null) return \"Void\"; return \"Unknown\"; }}\n"
+            "function __nxl_typename(v) {{ if (Array.isArray(v)) return \"Array\"; if (v instanceof Map) return \"Map\"; if (v && typeof v.__nxl_type === \"string\") return v.__nxl_type; if (typeof v === \"number\") return Number.isInteger(v) ? \"Int\" : \"Float\"; if (typeof v === \"boolean\") return \"Bool\"; if (typeof v === \"string\") return \"String\"; if (v === undefined || v === null) return \"Void\"; return \"Unknown\"; }}\n"
         )
         .unwrap();
         // Value display matching the VM (used by print and string conversion).
         writeln!(
             self.out,
-            "function __nxl_show(v) {{ if (Array.isArray(v)) return \"[\" + v.map(__nxl_show).join(\", \") + \"]\"; if (v && typeof v.__nxl_type === \"string\") {{ const tn = v.__nxl_type.split(\"#\").pop().split(\"::\").pop(); if (typeof v.__nxl_variant === \"string\") {{ const args = Array.isArray(v.__nxl_args) ? v.__nxl_args : []; return args.length === 0 ? tn + \".\" + v.__nxl_variant : tn + \".\" + v.__nxl_variant + \"(\" + args.map(__nxl_show).join(\", \") + \")\"; }} const fields = Object.keys(v).filter(k => k !== \"__nxl_type\").map(k => k + \": \" + __nxl_show(v[k])); return tn + \" {{ \" + fields.join(\", \") + \" }}\"; }} if (typeof v === \"string\") return v; if (v === undefined || v === null) return \"()\"; return String(v); }}\n"
+            "function __nxl_show(v) {{ if (Array.isArray(v)) return \"[\" + v.map(__nxl_show).join(\", \") + \"]\"; if (v instanceof Map) return \"Map {{ \" + [...v].map(([k, val]) => k + \": \" + __nxl_show(val)).join(\", \") + \" }}\"; if (v instanceof Error) return v.message; if (v && typeof v.__nxl_type === \"string\") {{ const tn = v.__nxl_type.split(\"#\").pop().split(\"::\").pop(); if (typeof v.__nxl_variant === \"string\") {{ const args = Array.isArray(v.__nxl_args) ? v.__nxl_args : []; return args.length === 0 ? tn + \".\" + v.__nxl_variant : tn + \".\" + v.__nxl_variant + \"(\" + args.map(__nxl_show).join(\", \") + \")\"; }} const fields = Object.keys(v).filter(k => k !== \"__nxl_type\").map(k => k + \": \" + __nxl_show(v[k])); return tn + \" {{ \" + fields.join(\", \") + \" }}\"; }} if (typeof v === \"string\") return v; if (v === undefined || v === null) return \"()\"; return String(v); }}\n"
         )
         .unwrap();
         writeln!(
@@ -256,7 +256,7 @@ impl<'m> JsBackend<'m> {
         .unwrap();
         writeln!(
             self.out,
-            "function __nxl_field(o, f) {{ if (!o || typeof o !== \"object\" || Array.isArray(o)) throw new Error(\"cannot read field '\" + f + \"'\"); if (!(f in o)) throw new Error(\"unknown field '\" + f + \"'\"); return o[f]; }}\n"
+            "function __nxl_field(o, f) {{ if (o instanceof Map) {{ if (!o.has(f)) throw new Error(\"unknown field '\" + f + \"'\"); return o.get(f); }} if (!o || typeof o !== \"object\" || Array.isArray(o)) throw new Error(\"cannot read field '\" + f + \"'\"); if (!(f in o)) throw new Error(\"unknown field '\" + f + \"'\"); return o[f]; }}\n"
         )
         .unwrap();
         writeln!(
@@ -286,7 +286,7 @@ impl<'m> JsBackend<'m> {
         // elements, anything else is not iterable. Channels stream on the VM.
         writeln!(
             self.out,
-            "function __nxl_iter(v) {{ if (Array.isArray(v)) return v; if (typeof v === \"number\" && Number.isInteger(v)) {{ const n = []; for (let i = 0; i < v; i++) n.push(i); return n; }} throw new Error(__nxl_show(v) + \" is not iterable\"); }}\n"
+            "function __nxl_iter(v) {{ if (Array.isArray(v)) return v; if (v instanceof Map) return [...v.keys()]; if (typeof v === \"number\" && Number.isInteger(v)) {{ const n = []; for (let i = 0; i < v; i++) n.push(i); return n; }} throw new Error(__nxl_show(v) + \" is not iterable\"); }}\n"
         )
         .unwrap();
         // Standard library (`std::strings`, `std::math`). These mirror
@@ -305,6 +305,40 @@ impl<'m> JsBackend<'m> {
         writeln!(
             self.out,
             "function __nxl_int(v) {{ if (typeof v === \"number\" && Number.isInteger(v)) return v; throw new Error(\"expected an Int\"); }}\n"
+        )
+        .unwrap();
+        // Structural equality, matching the VM's definition: arrays compare
+        // element by element and objects compare field by field. JavaScript's
+        // `===` compares those by identity, so `contains` needs this helper to
+        // agree with the VM.
+        writeln!(
+            self.out,
+            "function __nxl_deep_eq(a, b) {{ if (a === b) return true; if (Array.isArray(a) || Array.isArray(b)) {{ if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (!__nxl_deep_eq(a[i], b[i])) return false; return true; }} if (a instanceof Map || b instanceof Map) {{ if (!(a instanceof Map) || !(b instanceof Map) || a.size !== b.size) return false; for (const [k, v] of a) {{ if (!b.has(k) || !__nxl_deep_eq(v, b.get(k))) return false; }} return true; }} if (a && b && typeof a === \"object\" && typeof b === \"object\") {{ const ka = Object.keys(a), kb = Object.keys(b); if (ka.length !== kb.length) return false; for (const k of ka) if (!__nxl_deep_eq(a[k], b[k])) return false; return true; }} return false; }}\n"
+        )
+        .unwrap();
+        // Equality for composite values: arrays and maps compare structurally,
+        // matching the VM. Other values keep JavaScript's strict identity so
+        // numbers, strings, booleans and references behave exactly as before.
+        writeln!(
+            self.out,
+            "function __nxl_eq(a, b) {{ if (Array.isArray(a) || Array.isArray(b) || a instanceof Map || b instanceof Map) return __nxl_deep_eq(a, b); return a === b; }}\n"
+        )
+        .unwrap();
+        // Collection arguments are checked so a non-list fails with the same
+        // message the VM produces instead of silently reading `.length` on a
+        // string or spreading a number.
+        writeln!(
+            self.out,
+            "function __nxl_list(v) {{ if (!Array.isArray(v)) throw new Error(\"expected a list argument\"); return v; }}\n"
+        )
+        .unwrap();
+        // Map arguments are checked so a non-map fails with the same message
+        // the VM produces. `__nxl_size` backs `length`/`is_empty`, which accept
+        // both a list and a map.
+        writeln!(
+            self.out,
+            "function __nxl_map(v) {{ if (!(v instanceof Map)) throw new Error(\"expected a map argument\"); return v; }}\n\
+             function __nxl_size(v) {{ if (Array.isArray(v)) return v.length; if (v instanceof Map) return v.size; throw new Error(\"expected a list or map argument\"); }}\n"
         )
         .unwrap();
         // std::crypto mirrors. These operate on the UTF-8 bytes of the input so
@@ -333,9 +367,20 @@ impl<'m> JsBackend<'m> {
              }}\n"
         )
         .unwrap();
+        // std::json mirrors. JSON values map onto maps and arrays, which is
+        // how the VM represents them. The thrown message starts with
+        // "invalid JSON" like the VM's does.
         writeln!(
             self.out,
-            "function __nxl_std(name, a) {{\n  switch (name) {{\n    case \"std::strings::to_upper\": return __nxl_str(a[0]).toUpperCase();\n    case \"std::strings::to_lower\": return __nxl_str(a[0]).toLowerCase();\n    case \"std::strings::trim\": return __nxl_str(a[0]).trim();\n    case \"std::strings::trim_start\": return __nxl_str(a[0]).trimStart();\n    case \"std::strings::trim_end\": return __nxl_str(a[0]).trimEnd();\n    case \"std::strings::len\": return [...__nxl_str(a[0])].length;\n    case \"std::strings::is_empty\": return __nxl_str(a[0]) === \"\";\n    case \"std::strings::contains\": return __nxl_str(a[0]).includes(__nxl_str(a[1]));\n    case \"std::strings::starts_with\": return __nxl_str(a[0]).startsWith(__nxl_str(a[1]));\n    case \"std::strings::ends_with\": return __nxl_str(a[0]).endsWith(__nxl_str(a[1]));\n    case \"std::strings::replace\": return __nxl_str(a[0]).split(__nxl_str(a[1])).join(__nxl_str(a[2]));\n    case \"std::strings::repeat\": {{ const n = __nxl_int(a[1]); if (n < 0) throw new Error(\"repeat result is too large\"); return __nxl_str(a[0]).repeat(n); }}\n    case \"std::strings::reverse\": return [...__nxl_str(a[0])].reverse().join(\"\");\n    case \"std::strings::substring\": {{ const c = [...__nxl_str(a[0])]; const s = __nxl_int(a[1]); const e = __nxl_int(a[2]); if (s < 0 || e < 0 || s > e || e > c.length) throw new Error(\"substring [\" + s + \"..\" + e + \"] out of bounds (len=\" + c.length + \")\"); return c.slice(s, e).join(\"\"); }}\n    case \"std::strings::parse_int\": {{ const t = __nxl_str(a[0]).trim(); if (!/^[+-]?\\d+$/.test(t)) throw new Error(\"cannot parse '\" + t + \"' as Int\"); const n = Number(t); if (!Number.isSafeInteger(n)) throw new Error(\"cannot parse '\" + t + \"' as Int\"); return n; }}\n    case \"std::strings::parse_float\": {{ const t = __nxl_str(a[0]).trim(); const n = Number(t); if (t === \"\" || Number.isNaN(n)) throw new Error(\"cannot parse '\" + t + \"' as Float\"); return n; }}\n    case \"std::math::sqrt\": return Math.sqrt(__nxl_num(a[0]));\n    case \"std::math::cbrt\": return Math.cbrt(__nxl_num(a[0]));\n    case \"std::math::exp\": return Math.exp(__nxl_num(a[0]));\n    case \"std::math::ln\": return Math.log(__nxl_num(a[0]));\n    case \"std::math::log2\": return Math.log2(__nxl_num(a[0]));\n    case \"std::math::log10\": return Math.log10(__nxl_num(a[0]));\n    case \"std::math::floor\": return Math.floor(__nxl_num(a[0]));\n    case \"std::math::ceil\": return Math.ceil(__nxl_num(a[0]));\n    case \"std::math::round\": {{ const x = __nxl_num(a[0]); return Math.sign(x) * Math.round(Math.abs(x)); }}\n    case \"std::math::trunc\": return Math.trunc(__nxl_num(a[0]));\n    case \"std::math::sin\": return Math.sin(__nxl_num(a[0]));\n    case \"std::math::cos\": return Math.cos(__nxl_num(a[0]));\n    case \"std::math::tan\": return Math.tan(__nxl_num(a[0]));\n    case \"std::math::asin\": return Math.asin(__nxl_num(a[0]));\n    case \"std::math::acos\": return Math.acos(__nxl_num(a[0]));\n    case \"std::math::atan\": return Math.atan(__nxl_num(a[0]));\n    case \"std::math::atan2\": return Math.atan2(__nxl_num(a[0]), __nxl_num(a[1]));\n    case \"std::math::pow_float\": return Math.pow(__nxl_num(a[0]), __nxl_num(a[1]));\n    case \"std::math::to_radians\": return __nxl_num(a[0]) * Math.PI / 180;\n    case \"std::math::to_degrees\": return __nxl_num(a[0]) * 180 / Math.PI;\n    case \"std::math::is_nan\": return Number.isNaN(__nxl_num(a[0]));\n    case \"std::math::is_infinite\": return !Number.isFinite(__nxl_num(a[0])) && !Number.isNaN(__nxl_num(a[0]));\n    case \"std::math::is_finite\": return Number.isFinite(__nxl_num(a[0]));\n    case \"std::crypto::sha256_hex\": return __nxl_sha256_hex(__nxl_str(a[0]));\n    case \"std::crypto::hex_encode\": return __nxl_hex_encode(__nxl_str(a[0]));\n    case \"std::crypto::hex_decode\": return __nxl_hex_decode(__nxl_str(a[0]));\n    case \"std::crypto::base64_encode\": return __nxl_b64_encode(__nxl_str(a[0]));\n    case \"std::crypto::base64_decode\": return __nxl_b64_decode(__nxl_str(a[0]));\n    default: throw new Error(\"unknown standard-library function '\" + name + \"'\");\n  }}\n}}\n"
+            "function __nxl_json_from_value(v) {{ if (v instanceof Map) {{ const o = {{}}; for (const [k, val] of v) o[k] = __nxl_json_from_value(val); return o; }} if (Array.isArray(v)) return v.map(__nxl_json_from_value); if (typeof v === \"number\" && !Number.isFinite(v)) return null; return v; }}\n\
+             function __nxl_json_to_value(v) {{ if (v === null) return null; if (Array.isArray(v)) return v.map(__nxl_json_to_value); if (typeof v === \"object\") {{ const m = new Map(); for (const k of Object.keys(v)) m.set(k, __nxl_json_to_value(v[k])); return m; }} return v; }}\n\
+             function __nxl_json_parse(s) {{ try {{ return __nxl_json_to_value(JSON.parse(s)); }} catch (error) {{ throw new Error(\"invalid JSON: \" + error.message); }} }}\n\
+             function __nxl_json_stringify(v) {{ return JSON.stringify(__nxl_json_from_value(v)); }}\n"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "function __nxl_std(name, a) {{\n  switch (name) {{\n    case \"std::collections::length\": return __nxl_size(a[0]);\n    case \"std::collections::is_empty\": return __nxl_size(a[0]) === 0;\n    case \"std::collections::contains\": return __nxl_list(a[0]).some(x => __nxl_deep_eq(x, a[1]));\n    case \"std::collections::append\": return [...__nxl_list(a[0]), a[1]];\n    case \"std::collections::concat\": return [...__nxl_list(a[0]), ...__nxl_list(a[1])];\n    case \"std::collections::join\": return __nxl_list(a[0]).map(x => typeof x === \"string\" ? x : __nxl_show(x)).join(__nxl_str(a[1]));\n    case \"std::collections::reverse\": return [...__nxl_list(a[0])].reverse();\n    case \"std::collections::map\": if (typeof a[1] !== \"function\") throw new Error(\"'std::collections::map' expects a function as its second argument\"); return __nxl_list(a[0]).map(x => a[1](x));\n    case \"std::collections::filter\": if (typeof a[1] !== \"function\") throw new Error(\"'std::collections::filter' expects a function as its second argument\"); return __nxl_list(a[0]).filter(x => {{ const r = a[1](x); if (typeof r !== \"boolean\") throw new Error(\"'std::collections::filter' expects a function returning Bool\"); return r; }});\n    case \"std::collections::empty_map\": return new Map();\n    case \"std::collections::insert\": {{ const m = new Map(__nxl_map(a[0])); m.set(__nxl_str(a[1]), a[2]); return m; }}\n    case \"std::collections::get\": {{ const m = __nxl_map(a[0]); const k = __nxl_str(a[1]); if (!m.has(k)) throw new Error(\"key '\" + k + \"' not found in map\"); return m.get(k); }}\n    case \"std::collections::get_or\": {{ const m = __nxl_map(a[0]); const k = __nxl_str(a[1]); return m.has(k) ? m.get(k) : a[2]; }}\n    case \"std::collections::contains_key\": return __nxl_map(a[0]).has(__nxl_str(a[1]));\n    case \"std::collections::remove\": {{ const m = new Map(__nxl_map(a[0])); m.delete(__nxl_str(a[1])); return m; }}\n    case \"std::collections::keys\": return [...__nxl_map(a[0]).keys()];\n    case \"std::collections::values\": return [...__nxl_map(a[0]).values()];\n    case \"std::strings::to_upper\": return __nxl_str(a[0]).toUpperCase();\n    case \"std::strings::to_lower\": return __nxl_str(a[0]).toLowerCase();\n    case \"std::strings::trim\": return __nxl_str(a[0]).trim();\n    case \"std::strings::trim_start\": return __nxl_str(a[0]).trimStart();\n    case \"std::strings::trim_end\": return __nxl_str(a[0]).trimEnd();\n    case \"std::strings::len\": return [...__nxl_str(a[0])].length;\n    case \"std::strings::is_empty\": return __nxl_str(a[0]) === \"\";\n    case \"std::strings::contains\": return __nxl_str(a[0]).includes(__nxl_str(a[1]));\n    case \"std::strings::starts_with\": return __nxl_str(a[0]).startsWith(__nxl_str(a[1]));\n    case \"std::strings::ends_with\": return __nxl_str(a[0]).endsWith(__nxl_str(a[1]));\n    case \"std::strings::replace\": return __nxl_str(a[0]).split(__nxl_str(a[1])).join(__nxl_str(a[2]));\n    case \"std::strings::repeat\": {{ const n = __nxl_int(a[1]); if (n < 0) throw new Error(\"repeat result is too large\"); return __nxl_str(a[0]).repeat(n); }}\n    case \"std::strings::reverse\": return [...__nxl_str(a[0])].reverse().join(\"\");\n    case \"std::strings::substring\": {{ const c = [...__nxl_str(a[0])]; const s = __nxl_int(a[1]); const e = __nxl_int(a[2]); if (s < 0 || e < 0 || s > e || e > c.length) throw new Error(\"substring [\" + s + \"..\" + e + \"] out of bounds (len=\" + c.length + \")\"); return c.slice(s, e).join(\"\"); }}\n    case \"std::strings::parse_int\": {{ const t = __nxl_str(a[0]).trim(); if (!/^[+-]?\\d+$/.test(t)) throw new Error(\"cannot parse '\" + t + \"' as Int\"); const n = Number(t); if (!Number.isSafeInteger(n)) throw new Error(\"cannot parse '\" + t + \"' as Int\"); return n; }}\n    case \"std::strings::parse_float\": {{ const t = __nxl_str(a[0]).trim(); const n = Number(t); if (t === \"\" || Number.isNaN(n)) throw new Error(\"cannot parse '\" + t + \"' as Float\"); return n; }}\n    case \"std::math::sqrt\": return Math.sqrt(__nxl_num(a[0]));\n    case \"std::math::cbrt\": return Math.cbrt(__nxl_num(a[0]));\n    case \"std::math::exp\": return Math.exp(__nxl_num(a[0]));\n    case \"std::math::ln\": return Math.log(__nxl_num(a[0]));\n    case \"std::math::log2\": return Math.log2(__nxl_num(a[0]));\n    case \"std::math::log10\": return Math.log10(__nxl_num(a[0]));\n    case \"std::math::floor\": return Math.floor(__nxl_num(a[0]));\n    case \"std::math::ceil\": return Math.ceil(__nxl_num(a[0]));\n    case \"std::math::round\": {{ const x = __nxl_num(a[0]); return Math.sign(x) * Math.round(Math.abs(x)); }}\n    case \"std::math::trunc\": return Math.trunc(__nxl_num(a[0]));\n    case \"std::math::sin\": return Math.sin(__nxl_num(a[0]));\n    case \"std::math::cos\": return Math.cos(__nxl_num(a[0]));\n    case \"std::math::tan\": return Math.tan(__nxl_num(a[0]));\n    case \"std::math::asin\": return Math.asin(__nxl_num(a[0]));\n    case \"std::math::acos\": return Math.acos(__nxl_num(a[0]));\n    case \"std::math::atan\": return Math.atan(__nxl_num(a[0]));\n    case \"std::math::atan2\": return Math.atan2(__nxl_num(a[0]), __nxl_num(a[1]));\n    case \"std::math::pow_float\": return Math.pow(__nxl_num(a[0]), __nxl_num(a[1]));\n    case \"std::math::to_radians\": return __nxl_num(a[0]) * Math.PI / 180;\n    case \"std::math::to_degrees\": return __nxl_num(a[0]) * 180 / Math.PI;\n    case \"std::math::is_nan\": return Number.isNaN(__nxl_num(a[0]));\n    case \"std::math::is_infinite\": return !Number.isFinite(__nxl_num(a[0])) && !Number.isNaN(__nxl_num(a[0]));\n    case \"std::math::is_finite\": return Number.isFinite(__nxl_num(a[0]));\n    case \"std::crypto::sha256_hex\": return __nxl_sha256_hex(__nxl_str(a[0]));\n    case \"std::crypto::hex_encode\": return __nxl_hex_encode(__nxl_str(a[0]));\n    case \"std::crypto::hex_decode\": return __nxl_hex_decode(__nxl_str(a[0]));\n    case \"std::crypto::base64_encode\": return __nxl_b64_encode(__nxl_str(a[0]));\n    case \"std::crypto::base64_decode\": return __nxl_b64_decode(__nxl_str(a[0]));\n    case \"std::json::parse\": return __nxl_json_parse(__nxl_str(a[0]));\n    case \"std::json::stringify\": return __nxl_json_stringify(a[0]);\n    default: throw new Error(\"unknown standard-library function '\" + name + \"'\");\n  }}\n}}\n"
         )
         .unwrap();
     }
@@ -660,7 +705,17 @@ impl<'m> JsBackend<'m> {
                 let rhs = self.var(*right);
                 let op = js_binary(*operator);
                 let v = self.var(*result);
-                self.line(&format!("let {v} = {lhs} {op} {rhs};"));
+                if matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual) {
+                    let comparison = format!("__nxl_eq({lhs}, {rhs})");
+                    let value = if matches!(operator, BinaryOperator::NotEqual) {
+                        format!("!{comparison}")
+                    } else {
+                        comparison
+                    };
+                    self.line(&format!("let {v} = {value};"));
+                } else {
+                    self.line(&format!("let {v} = {lhs} {op} {rhs};"));
+                }
             }
 
             Instruction::Call {
@@ -705,9 +760,15 @@ impl<'m> JsBackend<'m> {
                     self.line(&format!("let {v} = {callee};"));
                 } else {
                     let caps: Vec<String> = captures.iter().map(|c| self.var(*c)).collect();
+                    // The captured values are passed positionally. Their
+                    // parameter names must not shadow the captured variables
+                    // themselves: the closure body reads the captured name.
+                    let params: Vec<String> = (0..caps.len())
+                        .map(|index| format!("__nxl_cap{index}"))
+                        .collect();
                     self.line(&format!(
-                        "let {v} = (({args}) => (...a) => {callee}({args}, ...a))([{caps}]);",
-                        args = caps.join(", "),
+                        "let {v} = (([{params}]) => (...a) => {callee}({params}, ...a))([{caps}]);",
+                        params = params.join(", "),
                         caps = caps.join(", ")
                     ));
                 }

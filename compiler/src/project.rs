@@ -83,15 +83,37 @@ pub fn module_file(base_dir: &Path, dotted: &str) -> PathBuf {
 /// Load the entry file plus every transitively imported module that exists on
 /// disk, in dependency order (dependencies before dependents). `entry_path`
 /// is dotted (`""` for a bare file); `entry_text` is its content.
+///
+/// A file that does not parse is recorded and skipped, so the other files of
+/// the project are still loaded and their own parse errors are reported too:
+/// parse errors in different files are independent. The caller gets the first
+/// error; [`load_project_collecting`] returns all of them.
 pub fn load_project(
     base_dir: &Path,
     entry_path: &str,
     entry_text: &str,
     entry_name: &str,
 ) -> Result<Vec<ProjectModule>, Diagnostic> {
+    let (modules, diagnostics) =
+        load_project_collecting(base_dir, entry_path, entry_text, entry_name)?;
+    match diagnostics.into_iter().next() {
+        Some(diagnostic) => Err(diagnostic),
+        None => Ok(modules),
+    }
+}
+
+/// Load the project and return every parse diagnostic it produced, not only
+/// the first one.
+pub fn load_project_collecting(
+    base_dir: &Path,
+    entry_path: &str,
+    entry_text: &str,
+    entry_name: &str,
+) -> Result<(Vec<ProjectModule>, Vec<Diagnostic>), Diagnostic> {
     let mut modules = Vec::new();
     let mut loaded: HashSet<String> = HashSet::new();
     let mut in_stack: Vec<String> = Vec::new();
+    let mut diagnostics = Vec::new();
     load_module(
         base_dir,
         entry_path,
@@ -100,8 +122,9 @@ pub fn load_project(
         &mut modules,
         &mut loaded,
         &mut in_stack,
+        &mut diagnostics,
     )?;
-    Ok(modules)
+    Ok((modules, diagnostics))
 }
 
 fn load_module(
@@ -112,6 +135,7 @@ fn load_module(
     modules: &mut Vec<ProjectModule>,
     loaded: &mut HashSet<String>,
     in_stack: &mut Vec<String>,
+    diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(), Diagnostic> {
     if loaded.contains(dotted) {
         return Ok(());
@@ -127,7 +151,19 @@ fn load_module(
     }
     in_stack.push(dotted.to_owned());
     let source = SourceFile::new(source_name, text);
-    let program = crate::parse_source(&source)?;
+    // A parse error belongs to the file it was raised in: recording the file
+    // here is what lets the diagnostic point at the right place. A file that
+    // does not parse is recorded and skipped, so the other files of the
+    // project still report their own errors.
+    let program = match crate::parse_source(&source) {
+        Ok(program) => program,
+        Err(diagnostic) => {
+            diagnostics.push(diagnostic.with_file(source_name.to_owned()));
+            in_stack.pop();
+            loaded.insert(dotted.to_owned());
+            return Ok(());
+        }
+    };
     for import in parse_imports(&program) {
         let path = match &import {
             ModuleImport::Whole { path, .. } | ModuleImport::Selected { path, .. } => path.clone(),
@@ -139,7 +175,16 @@ fn load_module(
         // Missing files are tolerated (use sites fail with NXL2002).
         if let Ok(text) = std::fs::read_to_string(&file) {
             let name = file.to_string_lossy().into_owned();
-            load_module(base_dir, &path, &text, &name, modules, loaded, in_stack)?;
+            load_module(
+                base_dir,
+                &path,
+                &text,
+                &name,
+                modules,
+                loaded,
+                in_stack,
+                diagnostics,
+            )?;
         }
     }
     in_stack.pop();
@@ -248,6 +293,16 @@ pub fn qualify_module_items(module: &mut ProjectModule) {
                     );
                 }
             }
+            // Alias targets belong to the declaring file as well, so an alias
+            // imported into another module expands to canonical names.
+            Statement::TypeAlias(alias) => {
+                alias.target = crate::hir::canonicalize_type_annotation_in(
+                    &alias.target,
+                    aliases,
+                    module_aliases,
+                    &alias.type_parameters,
+                );
+            }
             Statement::Export(inner) => canonicalize_fields(inner, aliases, module_aliases),
             _ => {}
         }
@@ -257,25 +312,258 @@ pub fn qualify_module_items(module: &mut ProjectModule) {
     }
 }
 
+/// Bare top-level declaration names of one module (functions, types, aliases).
+fn top_level_names(path: &str, program: &Program) -> HashSet<String> {
+    let prefix = if path.is_empty() {
+        String::new()
+    } else {
+        format!("{}::", normalize_path(path))
+    };
+    fn strip(name: &str, prefix: &str) -> String {
+        if prefix.is_empty() {
+            name.to_owned()
+        } else {
+            name.strip_prefix(prefix).unwrap_or(name).to_owned()
+        }
+    }
+    fn walk(statements: &[Statement], prefix: &str, out: &mut HashSet<String>) {
+        for statement in statements {
+            match statement {
+                Statement::Function(function) => {
+                    if let Some(name) = &function.name {
+                        out.insert(strip(name, prefix));
+                    }
+                }
+                Statement::TypeDeclaration(declaration) => {
+                    out.insert(strip(&declaration.name, prefix));
+                }
+                Statement::TypeAlias(alias) => {
+                    out.insert(strip(&alias.name, prefix));
+                }
+                Statement::Export(inner) => walk(std::slice::from_ref(inner), prefix, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = HashSet::new();
+    walk(&program.statements, &prefix, &mut out);
+    out
+}
+
+/// Whether a dotted import path names a stdlib module rather than a project
+/// file. Stdlib names are never on disk, so selected-name validation skips
+/// them.
+pub(crate) fn is_stdlib_module(dotted: &str) -> bool {
+    crate::stdlib::canonical_module(&normalize_path(dotted)).is_some()
+}
+
+/// A module's `module` declaration must name the module's own path.
+fn validate_module_declaration(module: &ProjectModule) -> Result<(), Diagnostic> {
+    for statement in &module.program.statements {
+        if let Statement::Module { path, span } = statement {
+            let written = path.join(".");
+            if module.path.is_empty() {
+                return Err(Diagnostic::error(
+                    "NXL2002",
+                    format!("the entry file cannot declare module '{written}'"),
+                    *span,
+                )
+                .with_help("remove the module declaration; the entry file is the root namespace"));
+            }
+            if written != module.path {
+                return Err(Diagnostic::error(
+                    "NXL2002",
+                    format!(
+                        "module declaration '{written}' does not match the file's module path '{}'",
+                        module.path
+                    ),
+                    *span,
+                )
+                .with_help(format!(
+                    "declare `module {};` or move the file to {}",
+                    module.path,
+                    format!("{}.nxl", module.path.replace('.', "/"))
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validate the name-resolution rules that A2 makes explicit: no ambiguous
+/// selected imports, no duplicate module aliases, no imported name silently
+/// shadowing a declaration in the importing file, no selecting a name that the
+/// imported module does not declare, and `module` declarations matching their
+/// file path.
+fn validate_module_names(modules: &[ProjectModule]) -> Result<(), Diagnostic> {
+    let declared = modules
+        .iter()
+        .map(|module| {
+            (
+                module.path.clone(),
+                top_level_names(&module.path, &module.program),
+            )
+        })
+        .collect::<HashMap<_, _>>();
+    let loaded = declared.keys().cloned().collect::<HashSet<_>>();
+    let mut variants_by_module: HashMap<String, HashSet<String>> = HashMap::new();
+    for module in modules {
+        validate_module_declaration(module)?;
+        let local = declared.get(&module.path).cloned().unwrap_or_default();
+        // Enum variant names are imported as values (`from app.words import Hi`)
+        // and are therefore valid selected-import targets.
+        let mut variant_names: HashSet<String> = HashSet::new();
+        for statement in &module.program.statements {
+            if let Statement::TypeDeclaration(declaration) = statement {
+                if matches!(declaration.kind, crate::ast::DeclarationKind::Enum) {
+                    for variant in &declaration.variants {
+                        variant_names.insert(variant.name.clone());
+                    }
+                }
+            }
+        }
+        variants_by_module.insert(module.path.clone(), variant_names);
+        let mut alias_sources: HashMap<String, String> = HashMap::new();
+        let mut selected_sources: HashMap<String, String> = HashMap::new();
+        for statement in &module.program.statements {
+            let Statement::Import {
+                path,
+                alias,
+                selected,
+                span,
+            } = statement
+            else {
+                continue;
+            };
+            let dotted = path.join(".");
+            if selected.is_empty() {
+                let alias = alias
+                    .clone()
+                    .unwrap_or_else(|| path.last().cloned().unwrap_or_default());
+                if let Some(existing) = alias_sources.get(&alias) {
+                    if *existing != dotted {
+                        return Err(Diagnostic::error(
+                            "NXL2002",
+                            format!(
+                                "module alias '{alias}' is imported from both '{existing}' and '{dotted}'"
+                            ),
+                            *span,
+                        )
+                        .with_help("give each import a distinct alias with `as`"));
+                    }
+                } else {
+                    alias_sources.insert(alias, dotted);
+                }
+                continue;
+            }
+            for name in selected {
+                if let Some(existing) = selected_sources.get(name) {
+                    if *existing != dotted {
+                        return Err(Diagnostic::error(
+                            "NXL2002",
+                            format!(
+                                "imported name '{name}' is ambiguous: declared in both '{existing}' and '{dotted}'"
+                            ),
+                            *span,
+                        )
+                        .with_help(format!(
+                            "import '{name}' from only one module, or access it through a module alias"
+                        )));
+                    }
+                } else {
+                    selected_sources.insert(name.clone(), dotted.clone());
+                }
+                if local.contains(name) {
+                    return Err(Diagnostic::error(
+                        "NXL2002",
+                        format!("imported name '{name}' collides with a declaration in this file"),
+                        *span,
+                    )
+                    .with_help(format!(
+                        "rename the declaration, or access '{dotted}' through a module alias"
+                    )));
+                }
+                // A tolerated missing module is not validated here: the use
+                // site reports it with the module's expected path.
+                if !loaded.contains(&dotted) || is_stdlib_module(&dotted) {
+                    continue;
+                }
+                let available = declared.get(&dotted).cloned().unwrap_or_default();
+                let module_variants = variants_by_module.get(&dotted).cloned().unwrap_or_default();
+                if !available.contains(name) && !module_variants.contains(name) {
+                    let mut diagnostic = Diagnostic::error(
+                        "NXL2002",
+                        format!("module '{dotted}' has no top-level declaration named '{name}'"),
+                        *span,
+                    );
+                    diagnostic = match crate::diagnostic::closest_name(
+                        name,
+                        available.iter().map(String::as_str),
+                    ) {
+                        Some(suggestion) => {
+                            diagnostic.with_help(format!("did you mean '{suggestion}'?"))
+                        }
+                        None => {
+                            let mut names = available.into_iter().collect::<Vec<_>>();
+                            names.sort();
+                            diagnostic.with_help(format!(
+                                "module '{dotted}' declares: {}",
+                                names.join(", ")
+                            ))
+                        }
+                    };
+                    return Err(diagnostic);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Compile an already-loaded module set to NIR.
 pub fn compile_modules(modules: &mut [ProjectModule]) -> Result<crate::nir::Module, Diagnostic> {
     for module in modules.iter_mut() {
         qualify_module_items(module);
     }
+    validate_module_names(modules)?;
+    // Project-wide name facts, so one file's resolution sees every module's
+    // declarations and aliases instead of only the names it imported.
+    let mut declared_types = HashSet::new();
+    let mut alias_targets = HashMap::new();
+    let loaded_modules: HashSet<String> =
+        modules.iter().map(|module| module.path.clone()).collect();
+    let mut missing_modules = HashSet::new();
+    for module in modules.iter() {
+        declared_types.extend(crate::hir::declared_type_names(&module.program));
+        let imports = parse_imports(&module.program);
+        alias_targets.extend(file_alias_targets(&module.path, &module.program, &imports));
+        for import in &imports {
+            let path = match import {
+                crate::project::ModuleImport::Whole { path, .. }
+                | crate::project::ModuleImport::Selected { path, .. } => path.clone(),
+            };
+            if !loaded_modules.contains(&path) && !is_stdlib_module(&path) {
+                missing_modules.insert(path);
+            }
+        }
+    }
     let mut files = Vec::with_capacity(modules.len());
     for module in modules {
-        let context = module_context(module);
-        let hir =
-            crate::hir::analyze_module(&module.program, module.source_name.clone(), &context)?;
+        let context = module_context(module, &declared_types, &alias_targets, &missing_modules);
+        // A diagnostic raised while analysing this file belongs to this file.
+        let hir = crate::hir::analyze_module(&module.program, module.source_name.clone(), &context)
+            .map_err(|diagnostic| diagnostic.with_file(module.source_name.clone()))?;
         let imports = parse_imports(&module.program);
         let aliases = file_aliases(&module.path, &module.program, &imports);
         let module_aliases = file_module_aliases(&module.path, &imports);
+        let file_alias_targets = file_alias_targets(&module.path, &module.program, &imports);
         files.push(crate::nir::ProjectFile {
             path: module.path.clone(),
             hir,
             imports,
             aliases,
             module_aliases,
+            alias_targets: file_alias_targets,
         });
     }
     crate::nir::lower_project_files(&files)
@@ -328,10 +616,7 @@ pub(crate) fn file_aliases(
 /// Module-alias and full-path rewrites for one file: `import app.math as m`
 /// makes both `m` and `app.math` name the canonical `app::math`. The file's
 /// own path is included so an already-qualified self-reference is stable.
-pub(crate) fn file_module_aliases(
-    path: &str,
-    imports: &[ModuleImport],
-) -> HashMap<String, String> {
+pub(crate) fn file_module_aliases(path: &str, imports: &[ModuleImport]) -> HashMap<String, String> {
     let mut aliases = HashMap::new();
     if !path.is_empty() {
         let own = normalize_path(path);
@@ -347,14 +632,68 @@ pub(crate) fn file_module_aliases(
     aliases
 }
 
+/// Type-alias targets of one file, keyed by the declared (canonical) alias
+/// name and canonicalized into the declaring file's namespace. Keys are
+/// canonical so an alias imported into another module still expands.
+pub(crate) fn file_alias_targets(
+    path: &str,
+    program: &Program,
+    imports: &[ModuleImport],
+) -> HashMap<String, (Vec<String>, String)> {
+    let aliases = file_aliases(path, program, imports);
+    let module_aliases = file_module_aliases(path, imports);
+    fn walk(
+        statements: &[Statement],
+        aliases: &HashMap<String, String>,
+        module_aliases: &HashMap<String, String>,
+        out: &mut HashMap<String, (Vec<String>, String)>,
+    ) {
+        for statement in statements {
+            match statement {
+                Statement::TypeAlias(alias) => {
+                    out.insert(
+                        alias.name.clone(),
+                        (
+                            alias.type_parameters.clone(),
+                            crate::hir::canonicalize_type_annotation_in(
+                                &alias.target,
+                                aliases,
+                                module_aliases,
+                                &alias.type_parameters,
+                            ),
+                        ),
+                    );
+                }
+                Statement::Export(inner) => {
+                    walk(std::slice::from_ref(inner), aliases, module_aliases, out)
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    walk(&program.statements, &aliases, &module_aliases, &mut out);
+    out
+}
+
 /// Name-resolution context for one file: own-module types plus selected
-/// imports (which may name types or functions; harmless either way).
-fn module_context(module: &ProjectModule) -> crate::hir::ModuleContext {
+/// imports, the project-wide declared type names, and the project-wide alias
+/// targets. Selected imports may name functions, so `declared_types` is what
+/// keeps an imported function from becoming a phantom type.
+fn module_context(
+    module: &ProjectModule,
+    declared_types: &HashSet<String>,
+    alias_targets: &HashMap<String, (Vec<String>, String)>,
+    missing_modules: &HashSet<String>,
+) -> crate::hir::ModuleContext {
     let imports = parse_imports(&module.program);
     crate::hir::ModuleContext {
         module: module.path.clone(),
         aliases: file_aliases(&module.path, &module.program, &imports),
         module_aliases: file_module_aliases(&module.path, &imports),
+        declared_types: declared_types.clone(),
+        alias_targets: alias_targets.clone(),
+        missing_modules: missing_modules.clone(),
     }
 }
 
@@ -379,6 +718,23 @@ pub fn compile_project_with_modules(
     entry_file: &Path,
     module_root: &Path,
 ) -> Result<crate::nir::Module, Diagnostic> {
+    let (module, diagnostics) = compile_project_collecting(entry_file, module_root)?;
+    match diagnostics.into_iter().next() {
+        Some(diagnostic) => Err(diagnostic),
+        None => Ok(module.expect("a project without diagnostics has a module")),
+    }
+}
+
+/// Compile the project and return every diagnostic it produced, with the
+/// lowered module when there is none.
+///
+/// Parse errors in different files are independent, so they are reported
+/// together; a semantic error is reported on its own, because the rest of the
+/// project cannot be checked reliably once one file fails to lower.
+pub fn compile_project_collecting(
+    entry_file: &Path,
+    module_root: &Path,
+) -> Result<(Option<crate::nir::Module>, Vec<Diagnostic>), Diagnostic> {
     let text = std::fs::read_to_string(entry_file).map_err(|e| {
         Diagnostic::error(
             "NXL12006",
@@ -387,8 +743,12 @@ pub fn compile_project_with_modules(
         )
     })?;
     let entry_name = entry_file.to_string_lossy().into_owned();
-    let mut modules = load_project(module_root, "", &text, &entry_name)?;
-    compile_modules(&mut modules)
+    let (mut modules, diagnostics) = load_project_collecting(module_root, "", &text, &entry_name)?;
+    if !diagnostics.is_empty() {
+        return Ok((None, diagnostics));
+    }
+    let module = compile_modules(&mut modules)?;
+    Ok((Some(module), Vec::new()))
 }
 
 /// Map every loaded module path to its source for diagnostics and tests.

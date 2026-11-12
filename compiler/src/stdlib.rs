@@ -105,6 +105,198 @@ impl fmt::Display for NxlValue {
 
 // ── collections ───────────────────────────────────────────────────────────────
 
+/// NXL collections — the operations over list values.
+///
+/// The operations are *functional*: an operation that changes a list returns a
+/// new list, because NXL copies on assignment. `append` therefore reads
+/// `let scores = append(scores, 90);`.
+///
+/// `map` and `filter` take a function value, so they are implemented by the
+/// runtimes (the VM and the JavaScript backend), not here: a plain Rust
+/// function cannot call back into an NXL closure.
+pub mod collections {
+    use super::{NxlValue, StdResult, StdlibError};
+
+    /// A wrong-argument error, matching the code the scalar helpers use.
+    fn argument_error(message: &str) -> StdlibError {
+        StdlibError::new("NXL11011", message.to_owned())
+    }
+
+    /// The number of elements in a list, or entries in a map.
+    pub fn length(value: &NxlValue) -> StdResult<i64> {
+        match value {
+            NxlValue::List(items) => Ok(items.len() as i64),
+            NxlValue::Map(pairs) => Ok(pairs.len() as i64),
+            _ => Err(argument_error("expected a list or map argument")),
+        }
+    }
+
+    /// Whether a list has no elements, or a map has no entries.
+    pub fn is_empty(value: &NxlValue) -> StdResult<bool> {
+        Ok(length(value)? == 0)
+    }
+
+    /// Whether a list contains a value. The comparison is structural, so an
+    /// array of arrays compares element by element.
+    pub fn contains(list: &NxlValue, value: &NxlValue) -> StdResult<bool> {
+        match list {
+            NxlValue::List(items) => Ok(items.iter().any(|item| item == value)),
+            _ => Err(argument_error("expected a list argument")),
+        }
+    }
+
+    /// A new list with the value appended.
+    pub fn append(list: &NxlValue, value: &NxlValue) -> StdResult<NxlValue> {
+        match list {
+            NxlValue::List(items) => {
+                let mut items = items.clone();
+                items.push(value.clone());
+                Ok(NxlValue::List(items))
+            }
+            _ => Err(argument_error("expected a list argument")),
+        }
+    }
+
+    /// A new list holding the elements of both lists.
+    pub fn concat(left: &NxlValue, right: &NxlValue) -> StdResult<NxlValue> {
+        match (left, right) {
+            (NxlValue::List(left), NxlValue::List(right)) => {
+                let mut items = left.clone();
+                items.extend(right.iter().cloned());
+                Ok(NxlValue::List(items))
+            }
+            _ => Err(argument_error("expected two list arguments")),
+        }
+    }
+
+    /// The elements of a list joined by a separator.
+    pub fn join(list: &NxlValue, separator: &NxlValue) -> StdResult<NxlValue> {
+        let NxlValue::List(items) = list else {
+            return Err(argument_error("expected a list argument"));
+        };
+        let NxlValue::Str(separator) = separator else {
+            return Err(argument_error("expected a String separator"));
+        };
+        let parts = items
+            .iter()
+            .map(|item| match item {
+                NxlValue::Str(text) => text.clone(),
+                other => other.to_string(),
+            })
+            .collect::<Vec<_>>();
+        Ok(NxlValue::Str(parts.join(separator)))
+    }
+
+    /// A new list with the elements in the opposite order.
+    pub fn reverse(list: &NxlValue) -> StdResult<NxlValue> {
+        match list {
+            NxlValue::List(items) => {
+                let mut items = items.clone();
+                items.reverse();
+                Ok(NxlValue::List(items))
+            }
+            _ => Err(argument_error("expected a list argument")),
+        }
+    }
+
+    // ── maps ─────────────────────────────────────────────────────────────
+    //
+    // Maps are String-keyed. Like the list operations above they are
+    // functional: `insert` and `remove` return a new map, because NXL copies
+    // on assignment.
+
+    fn map_pairs(map: &NxlValue) -> StdResult<&[(String, NxlValue)]> {
+        match map {
+            NxlValue::Map(pairs) => Ok(pairs),
+            _ => Err(argument_error("expected a map argument")),
+        }
+    }
+
+    fn string_key(key: &NxlValue) -> StdResult<&str> {
+        match key {
+            NxlValue::Str(text) => Ok(text),
+            _ => Err(argument_error("expected a String key")),
+        }
+    }
+
+    /// An empty map. Values are added with [`insert`].
+    pub fn empty_map() -> NxlValue {
+        NxlValue::Map(Vec::new())
+    }
+
+    /// A new map with `key` bound to `value`, replacing an existing entry.
+    pub fn insert(map: &NxlValue, key: &NxlValue, value: &NxlValue) -> StdResult<NxlValue> {
+        let pairs = map_pairs(map)?;
+        let key = string_key(key)?;
+        let mut pairs = pairs.to_vec();
+        match pairs.iter_mut().find(|(existing, _)| existing == key) {
+            Some(pair) => pair.1 = value.clone(),
+            None => pairs.push((key.to_owned(), value.clone())),
+        }
+        Ok(NxlValue::Map(pairs))
+    }
+
+    /// The value bound to `key`. A missing key is a catchable error
+    /// (`NXL11018`); use [`get_or`] for a default.
+    pub fn get(map: &NxlValue, key: &NxlValue) -> StdResult<NxlValue> {
+        let pairs = map_pairs(map)?;
+        let key = string_key(key)?;
+        pairs
+            .iter()
+            .find(|(existing, _)| existing == key)
+            .map(|(_, value)| value.clone())
+            .ok_or_else(|| StdlibError::new("NXL11018", format!("key '{key}' not found in map")))
+    }
+
+    /// The value bound to `key`, or `fallback` when the key is absent.
+    pub fn get_or(map: &NxlValue, key: &NxlValue, fallback: &NxlValue) -> StdResult<NxlValue> {
+        let pairs = map_pairs(map)?;
+        let key = string_key(key)?;
+        Ok(pairs
+            .iter()
+            .find(|(existing, _)| existing == key)
+            .map(|(_, value)| value.clone())
+            .unwrap_or_else(|| fallback.clone()))
+    }
+
+    /// Whether the map has an entry for `key`.
+    pub fn contains_key(map: &NxlValue, key: &NxlValue) -> StdResult<bool> {
+        let pairs = map_pairs(map)?;
+        let key = string_key(key)?;
+        Ok(pairs.iter().any(|(existing, _)| existing == key))
+    }
+
+    /// A new map without `key`. Removing a missing key is a no-op.
+    pub fn remove(map: &NxlValue, key: &NxlValue) -> StdResult<NxlValue> {
+        let pairs = map_pairs(map)?;
+        let key = string_key(key)?;
+        let mut pairs = pairs.to_vec();
+        pairs.retain(|(existing, _)| existing != key);
+        Ok(NxlValue::Map(pairs))
+    }
+
+    /// The keys of a map, in insertion order.
+    pub fn keys(map: &NxlValue) -> StdResult<NxlValue> {
+        let pairs = map_pairs(map)?;
+        Ok(NxlValue::List(
+            pairs
+                .iter()
+                .map(|(key, _)| NxlValue::Str(key.clone()))
+                .collect(),
+        ))
+    }
+
+    /// The values of a map, in insertion order.
+    pub fn values(map: &NxlValue) -> StdResult<NxlValue> {
+        let pairs = map_pairs(map)?;
+        Ok(NxlValue::List(
+            pairs.iter().map(|(_, value)| value.clone()).collect(),
+        ))
+    }
+}
+
+// ── collections ───────────────────────────────────────────────────────────────
+
 /// NXL List — ordered, growable sequence.
 #[derive(Clone, Debug, Default)]
 pub struct NxlList {
@@ -636,6 +828,9 @@ pub mod json {
                 '\n' => out.push_str("\\n"),
                 '\r' => out.push_str("\\r"),
                 '\t' => out.push_str("\\t"),
+                '\u{08}' => out.push_str("\\b"),
+                '\u{0c}' => out.push_str("\\f"),
+                c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
                 c => out.push(c),
             }
         }
@@ -645,23 +840,32 @@ pub mod json {
     /// Parse a JSON string into an `NxlValue`.
     pub fn parse(input: &str) -> StdResult<NxlValue> {
         let input = input.trim();
-        parse_value(input, &mut 0)
-            .ok_or_else(|| StdlibError::new("NXL11006", format!("invalid JSON: {input}")))
+        let mut pos = 0;
+        let value = parse_value(input, &mut pos)
+            .ok_or_else(|| StdlibError::new("NXL11006", format!("invalid JSON: {input}")))?;
+        skip_ws(input, &mut pos);
+        if pos != input.len() {
+            return Err(StdlibError::new(
+                "NXL11006",
+                format!("invalid JSON: trailing data after value in {input}"),
+            ));
+        }
+        Ok(value)
     }
 
     fn parse_value(s: &str, pos: &mut usize) -> Option<NxlValue> {
         skip_ws(s, pos);
         let ch = s.as_bytes().get(*pos)?;
         match ch {
-            b'n' => {
+            b'n' if s.as_bytes()[*pos..].starts_with(b"null") => {
                 *pos += 4;
                 Some(NxlValue::Null)
             }
-            b't' => {
+            b't' if s.as_bytes()[*pos..].starts_with(b"true") => {
                 *pos += 4;
                 Some(NxlValue::Bool(true))
             }
-            b'f' => {
+            b'f' if s.as_bytes()[*pos..].starts_with(b"false") => {
                 *pos += 5;
                 Some(NxlValue::Bool(false))
             }
@@ -679,6 +883,25 @@ pub mod json {
         }
     }
 
+    fn parse_hex4(s: &[u8], pos: &mut usize) -> Option<u32> {
+        if *pos + 4 > s.len() {
+            return None;
+        }
+        let mut value: u32 = 0;
+        for _ in 0..4 {
+            let byte = s[*pos];
+            *pos += 1;
+            let digit = match byte {
+                b'0'..=b'9' => u32::from(byte - b'0'),
+                b'a'..=b'f' => u32::from(byte - b'a' + 10),
+                b'A'..=b'F' => u32::from(byte - b'A' + 10),
+                _ => return None,
+            };
+            value = value * 16 + digit;
+        }
+        Some(value)
+    }
+
     fn parse_string(s: &str, pos: &mut usize) -> Option<String> {
         if s.as_bytes().get(*pos)? != &b'"' {
             return None;
@@ -694,17 +917,65 @@ pub mod json {
             if ch == b'\\' {
                 *pos += 1;
                 match s.as_bytes().get(*pos)? {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
+                    b'"' => {
+                        out.push('"');
+                        *pos += 1;
+                    }
+                    b'\\' => {
+                        out.push('\\');
+                        *pos += 1;
+                    }
+                    b'/' => {
+                        out.push('/');
+                        *pos += 1;
+                    }
+                    b'b' => {
+                        out.push('\u{08}');
+                        *pos += 1;
+                    }
+                    b'f' => {
+                        out.push('\u{0c}');
+                        *pos += 1;
+                    }
+                    b'n' => {
+                        out.push('\n');
+                        *pos += 1;
+                    }
+                    b'r' => {
+                        out.push('\r');
+                        *pos += 1;
+                    }
+                    b't' => {
+                        out.push('\t');
+                        *pos += 1;
+                    }
+                    b'u' => {
+                        *pos += 1;
+                        let value = parse_hex4(s.as_bytes(), pos)?;
+                        if (0xD800..=0xDBFF).contains(&value) {
+                            if !s.as_bytes()[*pos..].starts_with(b"\\u") {
+                                return None;
+                            }
+                            *pos += 2;
+                            let low = parse_hex4(s.as_bytes(), pos)?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return None;
+                            }
+                            let code = 0x10000 + (((value - 0xD800) << 10) | (low - 0xDC00));
+                            out.push(char::from_u32(code)?);
+                        } else if (0xDC00..=0xDFFF).contains(&value) {
+                            return None;
+                        } else {
+                            out.push(char::from_u32(value)?);
+                        }
+                    }
                     _ => return None,
                 }
             } else {
-                out.push(s[*pos..].chars().next()?);
+                let next = s[*pos..].chars().next()?;
+                out.push(next);
+                *pos += next.len_utf8();
             }
-            *pos += 1;
         }
         None
     }
@@ -1978,6 +2249,96 @@ impl BuiltinSpec {
 use BuiltinType::{Bool as B, Float as F, Int as I, Str as S, Value as V};
 
 static STDLIB_BUILTINS: &[BuiltinSpec] = &[
+    // std::collections — operations over list values.
+    BuiltinSpec {
+        name: "std::collections::length",
+        params: &[V],
+        ret: I,
+    },
+    BuiltinSpec {
+        name: "std::collections::is_empty",
+        params: &[V],
+        ret: B,
+    },
+    BuiltinSpec {
+        name: "std::collections::contains",
+        params: &[V, V],
+        ret: B,
+    },
+    BuiltinSpec {
+        name: "std::collections::append",
+        params: &[V, V],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::collections::concat",
+        params: &[V, V],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::collections::join",
+        params: &[V, S],
+        ret: S,
+    },
+    BuiltinSpec {
+        name: "std::collections::reverse",
+        params: &[V],
+        ret: V,
+    },
+    // The two operations that call an NXL function value. They are declared
+    // here so the compiler knows their shape, and implemented by the runtimes
+    // that can call a closure.
+    BuiltinSpec {
+        name: "std::collections::map",
+        params: &[V, V],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::collections::filter",
+        params: &[V, V],
+        ret: V,
+    },
+    // std::collections — maps. String-keyed and functional like lists.
+    BuiltinSpec {
+        name: "std::collections::empty_map",
+        params: &[],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::collections::insert",
+        params: &[V, S, V],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::collections::get",
+        params: &[V, S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::collections::get_or",
+        params: &[V, S, V],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::collections::contains_key",
+        params: &[V, S],
+        ret: B,
+    },
+    BuiltinSpec {
+        name: "std::collections::remove",
+        params: &[V, S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::collections::keys",
+        params: &[V],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::collections::values",
+        params: &[V],
+        ret: V,
+    },
     // std::strings — single-signature functions over String/Int/Bool.
     BuiltinSpec {
         name: "std::strings::to_upper",
@@ -2201,6 +2562,17 @@ static STDLIB_BUILTINS: &[BuiltinSpec] = &[
         params: &[S],
         ret: S,
     },
+    // std::json — parse and stringify JSON values.
+    BuiltinSpec {
+        name: "std::json::parse",
+        params: &[S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::json::stringify",
+        params: &[V],
+        ret: S,
+    },
     // std::http — blocking HTTP/1.1; responses are Maps (VM-only).
     BuiltinSpec {
         name: "std::http::get",
@@ -2324,6 +2696,31 @@ pub fn call_builtin(name: &str, args: &[NxlValue]) -> StdResult<NxlValue> {
     }
 
     match name {
+        "std::collections::length" => Ok(NxlValue::Int(collections::length(&args[0])?)),
+        "std::collections::is_empty" => Ok(NxlValue::Bool(collections::is_empty(&args[0])?)),
+        "std::collections::contains" => {
+            Ok(NxlValue::Bool(collections::contains(&args[0], &args[1])?))
+        }
+        "std::collections::append" => collections::append(&args[0], &args[1]),
+        "std::collections::concat" => collections::concat(&args[0], &args[1]),
+        "std::collections::join" => collections::join(&args[0], &args[1]),
+        "std::collections::reverse" => collections::reverse(&args[0]),
+        "std::collections::empty_map" => Ok(collections::empty_map()),
+        "std::collections::insert" => collections::insert(&args[0], &args[1], &args[2]),
+        "std::collections::get" => collections::get(&args[0], &args[1]),
+        "std::collections::get_or" => collections::get_or(&args[0], &args[1], &args[2]),
+        "std::collections::contains_key" => Ok(NxlValue::Bool(collections::contains_key(
+            &args[0], &args[1],
+        )?)),
+        "std::collections::remove" => collections::remove(&args[0], &args[1]),
+        "std::collections::keys" => collections::keys(&args[0]),
+        "std::collections::values" => collections::values(&args[0]),
+        // `map` and `filter` call an NXL function value, so they belong to the
+        // runtimes. Reaching this arm means a runtime without them.
+        "std::collections::map" | "std::collections::filter" => Err(StdlibError::new(
+            "NXL11013",
+            format!("'{name}' is not available in this runtime"),
+        )),
         "std::strings::to_upper" => Ok(NxlValue::Str(strings::to_upper(as_str(&args[0])?))),
         "std::strings::to_lower" => Ok(NxlValue::Str(strings::to_lower(as_str(&args[0])?))),
         "std::strings::trim" => Ok(NxlValue::Str(strings::trim(as_str(&args[0])?).to_owned())),
@@ -2420,6 +2817,8 @@ pub fn call_builtin(name: &str, args: &[NxlValue]) -> StdResult<NxlValue> {
         "std::crypto::base64_encode" => Ok(NxlValue::Str(crypto::base64_encode(as_str(&args[0])?))),
         "std::crypto::base64_decode" => crypto::base64_decode(as_str(&args[0])?).map(NxlValue::Str),
 
+        "std::json::parse" => json::parse(as_str(&args[0])?),
+        "std::json::stringify" => Ok(NxlValue::Str(json::stringify(&args[0]))),
         "std::http::get" => http::get(as_str(&args[0])?),
         "std::http::post" => http::post(as_str(&args[0])?, as_str(&args[1])?),
         "std::http::header" => http::header(&args[0], as_str(&args[1])?).map(NxlValue::Str),

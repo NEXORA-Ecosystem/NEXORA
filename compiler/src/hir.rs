@@ -1,8 +1,6 @@
 use crate::ast::{Program, Statement};
 use crate::diagnostic::Diagnostic;
-use crate::nir::{
-    nominal_identity, param_identity, split_type_arguments, FunctionSignature, Type,
-};
+use crate::nir::{nominal_identity, param_identity, split_type_arguments, FunctionSignature, Type};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -23,6 +21,18 @@ pub struct ModuleContext {
     /// `m` -> `app::math` for `import app.math as m`, and `app.math` ->
     /// `app::math` for `import app.math`.
     pub module_aliases: HashMap<String, String>,
+    /// Every type and type-alias name declared by any file in the project, in
+    /// canonical (`a::b::Name`) form. Imported names are only types when they
+    /// appear here; a function imported under the same bare name must not
+    /// become a phantom type.
+    pub declared_types: HashSet<String>,
+    /// Type-alias targets for the whole project, keyed by canonical declared
+    /// name, so an alias imported from another module is transparent.
+    pub alias_targets: HashMap<String, (Vec<String>, String)>,
+    /// Module paths imported by this file but not present on disk. Missing
+    /// modules are tolerated until a name is used, then this lets the
+    /// diagnostic name the expected file instead of only the unknown name.
+    pub missing_modules: HashSet<String>,
 }
 
 pub fn analyze(program: &Program, source_name: impl Into<String>) -> Result<HirModule, Diagnostic> {
@@ -34,11 +44,13 @@ pub fn analyze_module(
     source_name: impl Into<String>,
     context: &ModuleContext,
 ) -> Result<HirModule, Diagnostic> {
-    let type_names = program
-        .statements
-        .iter()
-        .filter_map(declared_type_name)
-        .collect::<Vec<_>>();
+    let type_names = declared_type_names(program);
+    // Candidate spellings for "did you mean" help when a type is unknown.
+    let mut known_type_candidates = type_names.clone();
+    known_type_candidates.extend(context.aliases.keys().cloned());
+    // Where the types declared in this file are, so a suggestion can point
+    // at the declaration it means.
+    let declaration_locations = declaration_locations(program);
     // Declared generic arity per bare type name, for argument validation.
     let generic_arities = program
         .statements
@@ -74,6 +86,17 @@ pub fn analyze_module(
             }
         }
     }
+    // Type alias targets keyed by declared name, so `type UserId = Int` and
+    // `type Pair<T> = Box<T>` are transparent where they are written. In a
+    // project, the context carries every module's aliases under canonical
+    // names, so an imported alias expands too. Single-file analysis falls back
+    // to the aliases declared in this program.
+    let local_aliases = type_alias_targets(program);
+    let declared_aliases = if context.alias_targets.is_empty() {
+        &local_aliases
+    } else {
+        &context.alias_targets
+    };
     let mut functions = Vec::new();
     for statement in &program.statements {
         let Some(function) = function_declaration(statement) else {
@@ -115,8 +138,19 @@ pub fn analyze_module(
                     &context.module_aliases,
                     &generic_arities,
                     &type_parameters,
+                    declared_aliases,
+                    &context.declared_types,
                 )
-                .map_err(|error| type_diagnostic(error, annotation, parameter.span))?,
+                .map_err(|error| {
+                    type_diagnostic(
+                        error,
+                        annotation,
+                        parameter.span,
+                        &known_type_candidates,
+                        &context.missing_modules,
+                        &declaration_locations,
+                    )
+                })?,
                 None => Type::Unknown,
             };
             parameters.push((parameter.name.clone(), ty));
@@ -147,8 +181,21 @@ pub fn analyze_module(
                 &context.module_aliases,
                 &generic_arities,
                 &type_parameters,
+                declared_aliases,
+                &context.declared_types,
             )
-            .map_err(|error| type_diagnostic(error, annotation, function.span))?,
+            .map_err(|error| {
+                type_diagnostic(
+                    error,
+                    annotation,
+                    // The return type is located at its own annotation when
+                    // the parser recorded one.
+                    function.return_type_span.unwrap_or(function.span),
+                    &known_type_candidates,
+                    &context.missing_modules,
+                    &declaration_locations,
+                )
+            })?,
             None => Type::Unknown,
         };
         let return_annotation = function.return_type.as_ref().map(|annotation| {
@@ -203,6 +250,15 @@ fn declared_type_name(statement: &Statement) -> Option<String> {
     }
 }
 
+/// Every type and type-alias name declared at the top level of one file.
+pub(crate) fn declared_type_names(program: &Program) -> Vec<String> {
+    program
+        .statements
+        .iter()
+        .filter_map(declared_type_name)
+        .collect()
+}
+
 fn statement_span(statement: &Statement) -> crate::source::Span {
     match statement {
         Statement::TypeDeclaration(declaration) => declaration.span,
@@ -233,14 +289,87 @@ enum TypeResolveError {
     },
 }
 
+/// Help for an annotation that names a module which could not be loaded:
+/// point at the file the import expected instead of only the unknown name.
+/// Help for an annotation that names a module which could not be loaded:
+/// point at the file the import expected instead of only the unknown name.
+pub(crate) fn missing_module_help(
+    annotation: &str,
+    missing_modules: &HashSet<String>,
+) -> Option<String> {
+    let mut best: Option<&String> = None;
+    for module in missing_modules {
+        if module.is_empty() {
+            continue;
+        }
+        let canonical = crate::project::normalize_path(module);
+        let dotted = module.as_str();
+        let covers = |name: &str| {
+            name == canonical
+                || name.starts_with(&format!("{canonical}::"))
+                || name == dotted
+                || name.starts_with(&format!("{dotted}."))
+        };
+        if covers(annotation) {
+            if best.is_none_or(|current| module.len() > current.len()) {
+                best = Some(module);
+            }
+        }
+    }
+    best.map(|module| {
+        format!(
+            "no module file was loaded for '{module}'; expected '{}.nxl' under the module root",
+            module.replace('.', "/")
+        )
+    })
+}
+
+/// Where the types declared in one file are, by declared name.
+fn declaration_locations(program: &Program) -> HashMap<String, crate::source::Span> {
+    let mut locations = HashMap::new();
+    for statement in &program.statements {
+        if let Some(declaration) = type_declaration(statement) {
+            locations.insert(declaration.name.clone(), declaration.span);
+        }
+    }
+    locations
+}
+
 fn type_diagnostic(
     error: TypeResolveError,
     annotation: &str,
     span: crate::source::Span,
+    candidates: &[String],
+    missing_modules: &HashSet<String>,
+    declaration_locations: &HashMap<String, crate::source::Span>,
 ) -> Diagnostic {
     match error {
         TypeResolveError::Unknown => {
-            Diagnostic::error("NXL2004", format!("unknown type '{annotation}'"), span)
+            let diagnostic =
+                Diagnostic::error("NXL2004", format!("unknown type '{annotation}'"), span);
+            if let Some(help) = missing_module_help(annotation, missing_modules) {
+                return diagnostic.with_help(help);
+            }
+            match crate::diagnostic::closest_name(
+                annotation.trim(),
+                candidates.iter().map(String::as_str),
+            ) {
+                Some(suggestion) => {
+                    let diagnostic = diagnostic.with_help(format!("did you mean '{suggestion}'?"));
+                    // The suggestion is actionable when the declaration is in
+                    // this file: the note points at it.
+                    match declaration_locations.get(&suggestion) {
+                        Some(declaration) => {
+                            diagnostic.with_note(crate::diagnostic::DiagnosticNote::new(
+                                format!("'{suggestion}' is declared here"),
+                                *declaration,
+                            ))
+                        }
+                        None => diagnostic,
+                    }
+                }
+                None => diagnostic,
+            }
         }
         TypeResolveError::Arity {
             base,
@@ -415,6 +544,126 @@ fn canonicalize_type_path(
     normalized
 }
 
+/// Every `TypeAlias` declaration in a program, keyed by its (already
+/// qualified) declared name, with its parameter list and target annotation.
+pub(crate) fn type_alias_targets(program: &Program) -> HashMap<String, (Vec<String>, String)> {
+    fn walk(statements: &[Statement], out: &mut HashMap<String, (Vec<String>, String)>) {
+        for statement in statements {
+            match statement {
+                Statement::TypeAlias(alias) => {
+                    out.insert(
+                        alias.name.clone(),
+                        (alias.type_parameters.clone(), alias.target.clone()),
+                    );
+                }
+                Statement::Export(inner) => walk(std::slice::from_ref(inner), out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    walk(&program.statements, &mut out);
+    out
+}
+
+fn substitute_identifier_tokens(annotation: &str, bindings: &HashMap<String, String>) -> String {
+    let mut result = String::with_capacity(annotation.len());
+    let mut identifier = String::new();
+    let flush = |identifier: &mut String, result: &mut String| {
+        if identifier.is_empty() {
+            return;
+        }
+        match bindings.get(identifier.as_str()) {
+            Some(replacement) => result.push_str(replacement),
+            None => result.push_str(identifier),
+        }
+        identifier.clear();
+    };
+    for character in annotation.chars() {
+        if character.is_ascii_alphanumeric() || character == '_' {
+            identifier.push(character);
+        } else {
+            flush(&mut identifier, &mut result);
+            result.push(character);
+        }
+    }
+    flush(&mut identifier, &mut result);
+    result
+}
+
+/// Expand type aliases depth-first, bounded by `depth` so a recursive
+/// alias cycle (`type A = B; type B = A`) stops instead of looping forever.
+/// Type parameters of the enclosing generic signature are never rewritten.
+pub(crate) fn expand_type_aliases(
+    annotation: &str,
+    aliases: &HashMap<String, (Vec<String>, String)>,
+    params: &[String],
+    depth: usize,
+) -> String {
+    if depth > 16 {
+        return annotation.trim().to_owned();
+    }
+    let trimmed = annotation.trim();
+    if let Some(inner) = trimmed.strip_prefix('&') {
+        let (mutable, target) = inner
+            .strip_prefix("mut ")
+            .map_or((false, inner), |target| (true, target));
+        let expanded = expand_type_aliases(target, aliases, params, depth + 1);
+        return if mutable {
+            format!("&mut {expanded}")
+        } else {
+            format!("&{expanded}")
+        };
+    }
+    if trimmed.starts_with('[') && trimmed.ends_with(']') {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        let expanded = expand_type_aliases(inner, aliases, params, depth + 1);
+        return format!("Array<{expanded}>");
+    }
+    if trimmed.starts_with('(') && trimmed.ends_with(')') {
+        let expanded = split_type_arguments(&trimmed[1..trimmed.len() - 1])
+            .into_iter()
+            .map(|argument| expand_type_aliases(argument, aliases, params, depth + 1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return format!("({expanded})");
+    }
+    if let Some(open) = trimmed.find('<') {
+        if !trimmed.ends_with('>') {
+            return trimmed.to_owned();
+        }
+        let base = trimmed[..open].trim();
+        let expanded_args = split_type_arguments(&trimmed[open + 1..trimmed.len() - 1])
+            .into_iter()
+            .map(|argument| expand_type_aliases(argument, aliases, params, depth + 1))
+            .collect::<Vec<_>>();
+        if let Some((alias_params, target)) = aliases.get(base) {
+            if alias_params.len() == expanded_args.len() {
+                let bindings = alias_params
+                    .iter()
+                    .cloned()
+                    .zip(expanded_args)
+                    .collect::<HashMap<_, _>>();
+                let substituted = substitute_identifier_tokens(target, &bindings);
+                return expand_type_aliases(&substituted, aliases, params, depth + 1);
+            }
+            // Arity mismatch: keep the written form so the normal diagnostic
+            // path reports the mismatch.
+            return format!("{base}<{}>", expanded_args.join(", "));
+        }
+        return format!("{base}<{}>", expanded_args.join(", "));
+    }
+    if params.iter().any(|parameter| parameter == trimmed) {
+        return trimmed.to_owned();
+    }
+    match aliases.get(trimmed) {
+        Some((alias_params, target)) if alias_params.is_empty() => {
+            expand_type_aliases(target, aliases, params, depth + 1)
+        }
+        _ => trimmed.to_owned(),
+    }
+}
+
 fn resolve_type(
     name: &str,
     known_types: &[String],
@@ -422,13 +671,21 @@ fn resolve_type(
     module_aliases: &HashMap<String, String>,
     generic_arities: &HashMap<String, usize>,
     params: &[String],
+    declared_aliases: &HashMap<String, (Vec<String>, String)>,
+    project_declared_types: &HashSet<String>,
 ) -> Result<Type, TypeResolveError> {
     let canonicalized = canonicalize_type_annotation_in(name, aliases, module_aliases, params);
-    let name = canonicalized.as_str();
+    let expanded = expand_type_aliases(&canonicalized, declared_aliases, params, 0);
+    let name = expanded.as_str();
+    // A name is a type only when a file in this project actually declares it.
+    // Selected imports also alias functions, so membership of the alias table
+    // alone must never turn a function name into a phantom nominal type.
     let is_declared = |base: &str| {
         known_types.iter().any(|known| known == base)
-            || aliases.contains_key(base)
-            || aliases.values().any(|qualified| qualified == base)
+            || project_declared_types.contains(base)
+            || aliases
+                .get(base)
+                .is_some_and(|qualified| project_declared_types.contains(qualified))
     };
     // A function's own type parameters are in scope before any concrete type.
     if params.iter().any(|param| param == name) {
@@ -485,21 +742,9 @@ fn resolve_type(
     }
     crate::nir::type_from_name_scoped(name, aliases, params, &is_declared)
         .or_else(|| {
-            aliases
-                .get(name)
-                .map(|qualified| Type::Generic(nominal_identity(qualified)))
-        })
-        .or_else(|| {
-            aliases
-                .values()
-                .any(|qualified| qualified == name)
-                .then(|| Type::Generic(nominal_identity(name)))
-        })
-        .or_else(|| {
-            known_types
-                .iter()
-                .any(|known| known == name)
-                .then(|| Type::Generic(nominal_identity(name)))
+            // A declared nominal type, written in canonical form or imported
+            // under a bare name whose target this project declares.
+            is_declared(name).then(|| Type::Generic(nominal_identity(name)))
         })
         .ok_or(TypeResolveError::Unknown)
 }

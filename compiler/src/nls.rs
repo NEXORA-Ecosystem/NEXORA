@@ -741,15 +741,42 @@ pub fn published_diagnostics(source_text: &str) -> Vec<serde_json::Value> {
         Ok(_) => Vec::new(),
         Err(diagnostic) => {
             let (line, column) = file.line_column(diagnostic.span.start);
-            vec![serde_json::json!({
+            let (end_line, end_column) =
+                file.line_column(diagnostic.span.end.max(diagnostic.span.start));
+            let related = diagnostic
+                .notes
+                .iter()
+                .map(|note| {
+                    let (note_line, note_column) = note
+                        .span
+                        .map(|span| file.line_column(span.start))
+                        .unwrap_or((line, column));
+                    serde_json::json!({
+                        "message": note.message,
+                        "location": {
+                            "uri": note.file.clone().unwrap_or_else(|| "buffer".to_owned()),
+                            "range": {
+                                "start": { "line": note_line - 1, "character": note_column - 1 },
+                                "end": { "line": note_line - 1, "character": note_column - 1 }
+                            }
+                        }
+                    })
+                })
+                .collect::<Vec<_>>();
+            let mut item = serde_json::json!({
                 "range": {
                     "start": { "line": line - 1, "character": column - 1 },
-                    "end": { "line": line - 1, "character": column - 1 }
+                    "end": { "line": end_line - 1, "character": end_column - 1 }
                 },
                 "severity": 1,
                 "source": "nxlc",
+                "code": diagnostic.code,
                 "message": diagnostic.message,
-            })]
+            });
+            if !related.is_empty() {
+                item["relatedInformation"] = serde_json::Value::Array(related);
+            }
+            vec![item]
         }
     }
 }

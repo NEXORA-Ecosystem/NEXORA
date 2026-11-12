@@ -1,0 +1,32 @@
+import std.collections;
+
+/// P1.1 demonstration — the collection operations over learner scores.
+///
+/// Run it with `nxl run examples/collections/src/main.nxl`.
+fn main() {
+    let double = fn(score: Int) -> Int { return score * 2 };
+    let passing = fn(score: Int) -> Bool { return score >= 50 };
+
+    let scores = [41, 67, 55];
+    print(collections.length(scores));
+    print(collections.contains(scores, 67));
+
+    let all_scores = collections.append(scores, 90);
+    print(collections.length(all_scores));
+    print(collections.contains(all_scores, 100));
+
+    let passes = collections.filter(all_scores, passing);
+    print(collections.join(passes, ", "));
+
+    let doubled = collections.map(passes, double);
+    print(collections.join(doubled, ", "));
+
+    let mut total = 0;
+    for score in doubled {
+        total = total + score;
+    }
+    print(total);
+
+    print(collections.is_empty([]));
+    print(collections.reverse(doubled)[0]);
+}

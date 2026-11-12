@@ -1,0 +1,6 @@
+[package]
+name = "collections"
+version = "0.1.0"
+description = "Collection operations over learner scores (Programme B, P1.1)"
+entry = "src/main.nxl"
+target = "js"

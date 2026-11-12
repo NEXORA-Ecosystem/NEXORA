@@ -381,6 +381,19 @@ fn nir_memory_and_abi_operations_have_typed_representation() {
         return_type: Some(FfiType::Int),
         calling_convention: CallingConvention::C,
     });
+    // A call must name something the module knows, so the task producer the
+    // async part calls is declared here.
+    module
+        .signatures
+        .push(nxl_compiler::nir::FunctionSignature {
+            name: "make_task".to_owned(),
+            parameters: Vec::new(),
+            return_type: Type::Task(777),
+            type_parameters: Vec::new(),
+            constraints: Vec::new(),
+            parameter_annotations: Vec::new(),
+            return_annotation: None,
+        });
     module
         .verify()
         .expect("declared foreign ABI should be valid");
@@ -3260,7 +3273,9 @@ mod cli_tests {
         assert_eq!(error.severity, "error");
         assert_eq!(error.file.as_deref(), Some(file.to_str().unwrap()));
         assert_eq!(error.line, Some(2), "the unknown type is on line 2");
-        assert_eq!(error.column, Some(1));
+        // Module 3.1 (A6): the diagnostic points at the annotation itself
+        // ("Imaginary" on line 2), not at the whole binding.
+        assert_eq!(error.column, Some(8));
 
         let parsed: serde_json::Value =
             serde_json::from_str(&json_diagnostics(&[error])).expect("valid JSON");

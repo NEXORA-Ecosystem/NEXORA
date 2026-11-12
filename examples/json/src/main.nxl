@@ -1,0 +1,20 @@
+import std.collections;
+import std.json;
+
+/// P1.3 demonstration — JSON values and serialization.
+///
+/// Run it with `nxl run examples/json/src/main.nxl`.
+fn main() {
+    let payload = "{\"name\":\"nexora\",\"version\":1,\"active\":true,\"scores\":[41,67],\"nested\":{\"role\":\"dev\"}}";
+    let parsed = std.json.parse(payload);
+    print(std.json.stringify(parsed));
+    print(std.json.stringify(std.json.parse("[1, 2, 3]")));
+    print(std.json.stringify(std.json.parse("null")));
+
+    print(collections.get(parsed, "name"));
+    print(collections.length(std.json.parse("[1, 2, 3]")));
+
+    for key in parsed {
+        print(key);
+    }
+}

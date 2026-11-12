@@ -20,6 +20,49 @@ impl Severity {
     }
 }
 
+/// A related location: a secondary place the diagnostic points at, such as
+/// the declaration of a name the compiler suggests.
+///
+/// A note without a span names a file only; a note with a span is rendered as
+/// a location inside that file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiagnosticNote {
+    pub message: String,
+    /// The file the note belongs to. `None` means the note belongs to the
+    /// file of the diagnostic itself.
+    pub file: Option<String>,
+    pub span: Option<Span>,
+}
+
+impl DiagnosticNote {
+    /// A note that points at a place in the diagnostic's own file.
+    pub fn new(message: impl Into<String>, span: Span) -> Self {
+        Self {
+            message: message.into(),
+            file: None,
+            span: Some(span),
+        }
+    }
+
+    /// A note that points at a place in another file.
+    pub fn in_file(message: impl Into<String>, file: impl Into<String>, span: Span) -> Self {
+        Self {
+            message: message.into(),
+            file: Some(file.into()),
+            span: Some(span),
+        }
+    }
+
+    /// A note that names a file without pointing at a place in it.
+    pub fn about_file(message: impl Into<String>, file: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            file: Some(file.into()),
+            span: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub code: String,
@@ -27,6 +70,14 @@ pub struct Diagnostic {
     pub message: String,
     pub span: Span,
     pub help: Option<String>,
+    /// The file the diagnostic was raised in. The compiler raises a
+    /// diagnostic while it works on one file, so the file is known where the
+    /// diagnostic leaves that file; a diagnostic that has no file (a missing
+    /// file, a package error) leaves it unset.
+    pub file: Option<String>,
+    /// Related locations: the places the diagnostic points at in addition to
+    /// its own.
+    pub notes: Vec<DiagnosticNote>,
 }
 
 impl Diagnostic {
@@ -37,6 +88,8 @@ impl Diagnostic {
             message: message.into(),
             span,
             help: None,
+            file: None,
+            notes: Vec::new(),
         }
     }
 
@@ -45,6 +98,22 @@ impl Diagnostic {
         self
     }
 
+    /// Record the file the diagnostic was raised in.
+    pub fn with_file(mut self, file: impl Into<String>) -> Self {
+        self.file = Some(file.into());
+        self
+    }
+
+    /// Attach a related location.
+    pub fn with_note(mut self, note: DiagnosticNote) -> Self {
+        self.notes.push(note);
+        self
+    }
+
+    /// The diagnostic rendered for a human reader.
+    ///
+    /// `source` is the file the diagnostic was raised in: the excerpt and the
+    /// position come from it, so the two always agree.
     pub fn render(&self, source: &SourceFile) -> String {
         let (line, column) = source.line_column(self.span.start);
         let source_line = source
@@ -68,6 +137,63 @@ impl Diagnostic {
         if let Some(help) = &self.help {
             rendered.push_str(&format!("\n   = help: {help}"));
         }
+        for note in &self.notes {
+            // A note in the diagnostic's own file is located in it; a note in
+            // another file names that file.
+            let place = match (&note.file, note.span) {
+                (None, Some(span)) => {
+                    let (line, column) = source.line_column(span.start);
+                    format!("{line}:{column}")
+                }
+                (Some(file), _) => file.clone(),
+                (None, None) => String::new(),
+            };
+            if place.is_empty() {
+                rendered.push_str(&format!("\n   = note: {}", note.message));
+            } else {
+                rendered.push_str(&format!("\n   = note: {} ({place})", note.message));
+            }
+        }
         rendered
     }
+}
+
+/// The candidate closest to `name` within a small edit distance, for
+/// "did you mean" help on unknown names. Candidates are compared by their
+/// final `::`/`.`-separated segment, so a qualified declaration still matches
+/// a bare name written at the use site.
+pub(crate) fn closest_name<'a>(
+    name: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    fn distance(left: &str, right: &str) -> usize {
+        let left: Vec<char> = left.chars().collect();
+        let right: Vec<char> = right.chars().collect();
+        let mut previous: Vec<usize> = (0..=right.len()).collect();
+        for (i, l) in left.iter().enumerate() {
+            let mut current = vec![i + 1];
+            for (j, r) in right.iter().enumerate() {
+                let substitution = previous[j] + usize::from(l != r);
+                current.push((previous[j + 1] + 1).min(current[j] + 1).min(substitution));
+            }
+            previous = current;
+        }
+        previous[right.len()]
+    }
+    let mut best: Option<(usize, &str)> = None;
+    for candidate in candidates {
+        let short = candidate
+            .rsplit("::")
+            .next()
+            .and_then(|segment| segment.rsplit('.').next())
+            .unwrap_or(candidate);
+        if short == name {
+            continue;
+        }
+        let score = distance(name, short);
+        if score <= 2 && best.is_none_or(|(best_score, _)| score < best_score) {
+            best = Some((score, candidate));
+        }
+    }
+    best.map(|(_, candidate)| candidate.to_owned())
 }

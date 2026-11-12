@@ -204,8 +204,16 @@ impl Parser {
             return Err(self.error_at(&name_token, "expected a variable name"));
         };
         let name = name.clone();
+        let mut annotation_span = None;
         let annotation = if self.matches(&TokenKind::Colon) {
-            Some(self.type_annotation()?)
+            // The annotation is recorded with its own span, so a diagnostic
+            // about the type points at the annotation rather than at the whole
+            // binding.
+            let start = self.tokens[self.current].span.start;
+            let annotation = self.type_annotation()?;
+            let end = self.previous().span.end;
+            annotation_span = Some(crate::source::Span::new(start, end));
+            Some(annotation)
         } else {
             None
         };
@@ -227,6 +235,7 @@ impl Parser {
         Ok(Statement::Let {
             name,
             annotation,
+            annotation_span,
             is_const,
             is_mut,
             value,
@@ -250,8 +259,15 @@ impl Parser {
         self.consume(&TokenKind::LeftParen, "expected '(' after function name")?;
         let parameters = self.parameters()?;
         self.consume(&TokenKind::RightParen, "expected ')' after parameters")?;
+        let mut return_type_span = None;
         let return_type = if self.matches(&TokenKind::Arrow) {
-            Some(self.type_annotation()?)
+            // The return type is recorded with its own span, so a diagnostic
+            // about it points at the annotation rather than at the function.
+            let start = self.tokens[self.current].span.start;
+            let annotation = self.type_annotation()?;
+            let end = self.previous().span.end;
+            return_type_span = Some(crate::source::Span::new(start, end));
+            Some(annotation)
         } else {
             None
         };
@@ -285,6 +301,7 @@ impl Parser {
             constraints,
             parameters,
             return_type,
+            return_type_span,
             body,
             is_async,
             span: start.join(end),
@@ -497,26 +514,34 @@ impl Parser {
 
     fn impl_block(&mut self) -> Result<Statement, Diagnostic> {
         let start = self.previous().span;
-        let first_name = self.expect_identifier("expected trait or type name after 'impl'")?;
-        let (trait_name, target) = if self.matches(&TokenKind::For) {
-            (
-                Some(first_name),
-                self.expect_identifier("expected target type after 'for'")?,
-            )
-        } else {
-            (None, first_name)
-        };
+        let first_name = self.qualified_type_name("expected trait or type name after 'impl'")?;
+        // The head may carry a type list: `impl Repository<Int> for Repo`
+        // names the trait instantiation, `impl Box<T>` names the target.
+        let first_type_list = self.type_parameters()?;
+        let (trait_name, trait_type_list, target, target_type_list) =
+            if self.matches(&TokenKind::For) {
+                let target = self.qualified_type_name("expected target type after 'for'")?;
+                let target_type_list = self.type_parameters()?;
+                (Some(first_name), first_type_list, target, target_type_list)
+            } else {
+                (None, Vec::new(), first_name, first_type_list)
+            };
         self.consume(&TokenKind::LeftBrace, "expected '{' after impl target")?;
         let mut methods = Vec::new();
         while !self.check(&TokenKind::RightBrace) && !self.check(&TokenKind::Eof) {
             let is_async = self.matches(&TokenKind::Async);
             self.consume(&TokenKind::Fn, "expected function in impl block")?;
+            // The impl's type parameters are resolved against the program's
+            // declarations during lowering, so the method keeps the written
+            // list only.
             methods.push(self.function(is_async, true, true)?);
         }
         let end = self.consume(&TokenKind::RightBrace, "expected '}' after impl block")?;
         Ok(Statement::ImplBlock(ImplBlock {
             trait_name,
+            trait_type_list,
             target,
+            target_type_list,
             methods,
             span: start.join(end.span),
         }))
@@ -561,10 +586,37 @@ impl Parser {
 
     fn path(&mut self) -> Result<Vec<String>, Diagnostic> {
         let mut path = vec![self.expect_identifier("expected path name")?];
-        while self.matches(&TokenKind::Dot) {
-            path.push(self.expect_identifier("expected name after '.'")?);
+        while self.type_path_separator().is_some() {
+            path.push(self.expect_identifier("expected name after path separator")?);
         }
         Ok(path)
+    }
+
+    /// Consume one separator between name segments. Both `a.b` and `a::b` are
+    /// accepted everywhere a path or type is written; the returned string is
+    /// the spelling that was consumed so diagnostics can echo the source.
+    fn type_path_separator(&mut self) -> Option<&'static str> {
+        if self.matches(&TokenKind::Dot) {
+            return Some(".");
+        }
+        if self.check(&TokenKind::Colon) && self.check_at(1, &TokenKind::Colon) {
+            self.advance();
+            self.advance();
+            return Some("::");
+        }
+        None
+    }
+
+    /// A possibly qualified type name (`Box`, `app.math.Box`, `app::math.Box`)
+    /// without generic arguments. Used where a single nominal target is
+    /// expected, such as the head of an `impl` block.
+    fn qualified_type_name(&mut self, message: &str) -> Result<String, Diagnostic> {
+        let mut name = self.expect_identifier(message)?;
+        while let Some(separator) = self.type_path_separator() {
+            name.push_str(separator);
+            name.push_str(&self.expect_identifier("expected name after path separator")?);
+        }
+        Ok(name)
     }
 
     /// Parse `extern "lib" { fn name(a: Int) -> Int [as "symbol"]; ... }`.
@@ -943,9 +995,9 @@ impl Parser {
         }
 
         let mut name = self.expect_identifier("expected type name")?;
-        while self.matches(&TokenKind::Dot) {
-            name.push('.');
-            name.push_str(&self.expect_identifier("expected type name after '.'")?);
+        while let Some(separator) = self.type_path_separator() {
+            name.push_str(separator);
+            name.push_str(&self.expect_identifier("expected type name after path separator")?);
         }
         if self.matches(&TokenKind::Less) {
             let mut arguments = vec![self.type_annotation()?];
@@ -1219,6 +1271,39 @@ impl Parser {
                     },
                     span,
                 };
+            } else if matches!(expression.kind, ExpressionKind::Member { .. })
+                && self.check(&TokenKind::LeftBrace)
+            {
+                // Qualified construction: `app.model.Person { name: "Al" }`.
+                // The chain is a type name, not a value, so the object literal
+                // owns the whole `module.Type` path. Bare names were already
+                // handled in `primary` (including generic heads), so this only
+                // extends the same rule to member chains; a bare name followed
+                // by `{` in statement position is a block, as in `for x in xs {`.
+                let Some(type_name) = Self::type_chain(&expression) else {
+                    break;
+                };
+                let span = expression.span;
+                expression = self.object_literal(type_name, span)?;
+            } else if matches!(expression.kind, ExpressionKind::Member { .. })
+                && self.check(&TokenKind::Less)
+                && self
+                    .generic_type_argument_end()
+                    .and_then(|end| self.tokens.get(end))
+                    .is_some_and(|token| token.kind == TokenKind::LeftBrace)
+            {
+                // Qualified generic construction:
+                // `app.math.Box<Int> { value: 1 }`.
+                let Some(type_name) = Self::type_chain(&expression) else {
+                    break;
+                };
+                let span = expression.span;
+                let Some(arguments) = self.try_explicit_type_arguments(&TokenKind::LeftBrace)
+                else {
+                    break;
+                };
+                let type_name = format!("{type_name}<{}>", arguments.join(", "));
+                expression = self.object_literal(type_name, span)?;
             } else if self.matches(&TokenKind::Dot) || self.matches(&TokenKind::NullSafeDot) {
                 let null_safe = self.previous().kind == TokenKind::NullSafeDot;
                 let member = self.expect_identifier("expected member name after '.'")?;
@@ -1410,6 +1495,20 @@ impl Parser {
             },
             span: start.join(end.span),
         })
+    }
+
+    /// Render a `Name`/`Member` chain as a dotted type path
+    /// (`app.model.Person`). Returns `None` for any other expression shape.
+    fn type_chain(expression: &Expression) -> Option<String> {
+        match &expression.kind {
+            ExpressionKind::Name(name) => Some(name.clone()),
+            ExpressionKind::Member {
+                target,
+                name,
+                null_safe: false,
+            } => Some(format!("{}.{}", Self::type_chain(target)?, name)),
+            _ => None,
+        }
     }
 
     fn object_literal(&mut self, type_name: String, start: Span) -> Result<Expression, Diagnostic> {

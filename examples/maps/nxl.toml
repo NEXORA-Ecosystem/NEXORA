@@ -1,0 +1,6 @@
+[package]
+name = "maps"
+version = "0.1.0"
+description = "String-keyed maps over learner scores (Programme B, P1.2)"
+entry = "src/main.nxl"
+target = "js"

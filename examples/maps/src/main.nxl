@@ -1,0 +1,24 @@
+import std.collections;
+
+/// P1.2 demonstration — the String-keyed map operations.
+///
+/// Run it with `nxl run examples/maps/src/main.nxl`.
+fn main() {
+    let scores = { "ada": 41, "grace": 67, "alan": 55 };
+    print(collections.length(scores));
+    print(collections.get(scores, "grace"));
+    print(collections.contains_key(scores, "ada"));
+
+    let all_scores = collections.insert(scores, "edsger", 90);
+    print(collections.length(all_scores));
+    print(collections.length(scores));
+
+    print(collections.get_or(all_scores, "edsger", 0));
+
+    for name in all_scores {
+        print(name);
+    }
+
+    print(collections.keys(all_scores));
+    print(collections.values(all_scores));
+}

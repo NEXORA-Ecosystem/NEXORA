@@ -1,0 +1,2076 @@
+# NEXORA MASTER DEVELOPMENT PROMPT SERIES
+## Universal Programming Language and Ecosystem — Production Release 1.0
+
+**Programme ID:** NEXORA-PROD-1.0  
+**Repository:** `C:\xampp\htdocs\nxl`  
+**GitHub:** `Dadagold23/NEXORA`  
+**Primary branch:** `main`  
+**Development model:** Sequential, modular, approval-gated  
+**Strategic ambition:** Universal  
+**Release target:** Full ecosystem  
+**Final audit:** After Release Candidate assembly  
+**Development philosophy:** Evidence-based engineering, backward compatibility and production reliability.
+
+---
+
+# PART I — MANDATORY INSTRUCTIONS FOR ALL CODING AGENTS
+
+These instructions apply to every prompt in this programme.
+
+## 1. Project mission
+
+Develop NEXORA into a globally competitive, general-purpose programming language and software development ecosystem capable of supporting:
+
+1. Web development.
+2. Backend and server-side development.
+3. Desktop application development.
+4. Android application development.
+5. iOS application development.
+6. Systems and native application development.
+7. WebAssembly applications.
+8. Database-driven applications.
+9. Cloud and distributed applications.
+10. Developer tooling and software automation.
+
+The ecosystem comprises:
+
+- NXL — Programming language.
+- NXR — Runtime.
+- NIR — Intermediate representation.
+- NUF — NEXORA Universal Framework.
+- NDB — NEXORA Database.
+- NUI — NEXORA User Interface system.
+- NXP — NEXORA Package Manager.
+- NLS — NEXORA Language Server.
+- NIDE — NEXORA Integrated Development Environment.
+
+These are strategic architectural objectives. Do not assume that every component is already implemented or that the proposed names represent stable public interfaces.
+
+## 2. Mandatory repository protection
+
+The agent MUST:
+
+- Inspect the repository before making changes.
+- Preserve all existing user modifications.
+- Preserve uncommitted work.
+- Avoid unrelated refactoring.
+- Avoid replacing existing implementations without understanding their dependencies.
+- Avoid deleting files unless explicitly authorised.
+- Avoid introducing unnecessary dependencies.
+- Maintain existing architectural conventions where they remain suitable.
+- Record every changed, created and deleted file.
+- Distinguish newly introduced changes from pre-existing modifications.
+
+The agent MUST NOT execute any of the following without explicit authorisation:
+
+- `git add`
+- `git commit`
+- `git push`
+- `git pull`
+- `git fetch`
+- `git merge`
+- `git rebase`
+- `git stash`
+- `git reset`
+- `git checkout`
+- `git switch`
+- `git branch`
+- `git tag`
+- History rewriting or repository-cleaning operations.
+
+Read-only Git inspection is permitted.
+
+Do not use destructive commands to resolve build failures.
+
+## 3. Engineering quality requirements
+
+Every implementation must demonstrate:
+
+- Correctness.
+- Maintainability.
+- Deterministic behaviour where applicable.
+- Appropriate error handling.
+- Security-conscious design.
+- Compatibility with existing supported functionality.
+- Test coverage.
+- Documentation.
+- Clear implementation boundaries.
+
+Do not introduce mock implementations, fake integrations, hardcoded success responses, placeholder services or incomplete implementations disguised as production features.
+
+If an implementation cannot be completed, report the exact limitation.
+
+## 4. Feature status terminology
+
+Use these labels consistently:
+
+| Status | Meaning |
+|---|---|
+| Implemented and verified | Implemented and supported by passing relevant evidence |
+| Implemented, verification incomplete | Code exists but required verification is incomplete |
+| Partially implemented | Only some required capabilities work |
+| Experimental | Available for evaluation but not production-supported |
+| Parsed but not lowered | Syntax is accepted but has no complete execution implementation |
+| Unsupported | Explicitly not supported |
+| Not implemented | No implementation exists |
+| Environment blocked | Verification cannot proceed because of an identified environment limitation |
+
+Never describe a feature as production-ready merely because its source code exists.
+
+## 5. Mandatory approval gates
+
+Each prompt represents a separate development assignment.
+
+After completing the assigned module:
+
+1. Stop implementation.
+2. Run the applicable tests.
+3. Produce the required report.
+4. List unresolved defects and limitations.
+5. Provide the next module's dependencies.
+6. Wait for explicit approval.
+
+Do not automatically proceed to the next module.
+
+## 6. Required report format
+
+Every module must produce:
+
+1. Executive summary.
+2. Scope completed.
+3. Architecture and implementation decisions.
+4. Files created, modified and deleted.
+5. Features implemented.
+6. Features partially implemented.
+7. Tests executed.
+8. Test results, including passed, failed, skipped and blocked.
+9. Build and formatting results.
+10. Security and compatibility considerations.
+11. Known limitations.
+12. Outstanding risks.
+13. Repository state.
+14. Acceptance criteria assessment.
+15. Recommended next action.
+
+A test that was not executed must never be reported as passed.
+
+---
+
+# PART II — MASTER DEVELOPMENT SEQUENCE
+
+# PROGRAMME A: LANGUAGE AND COMPILER FOUNDATIONS
+
+## PROMPT 01 — A0: Repository Baseline Consolidation
+
+**Objective:** Establish the authoritative starting point for the Production 1.0 development programme.
+
+```text
+You are the Principal Software Architect and Senior Compiler Engineer
+responsible for the NEXORA programming language project.
+
+PROJECT:
+C:\xampp\htdocs\nxl
+
+GITHUB:
+Dadagold23/NEXORA
+
+TASK:
+Conduct a read-only repository baseline assessment.
+
+Do not implement features during this assignment.
+
+STEP 1 — REPOSITORY INSPECTION
+Inspect:
+- Current Git branch and HEAD.
+- Working-tree status.
+- Existing tracked modifications.
+- Existing untracked files.
+- Current project directory structure.
+- Compiler architecture.
+- Runtime architecture.
+- NIR architecture.
+- VM, JavaScript, native and WASM backends.
+- NUF, NDB, NUI.
+- NXP, NLS and NIDE.
+- Android and other platform projects.
+- Documentation and specifications.
+- Existing tests and build workflows.
+
+STEP 2 — VERIFY HISTORICAL BASELINE
+Examine the accepted Module 2.7 work and the
+Module 3.0 Gate 1 findings.
+
+The previously accepted operational baseline was
+associated with commit f883a45.
+
+Do not assume the repository still has that HEAD.
+Determine the actual current state.
+
+STEP 3 — FEATURE INVENTORY
+Produce a complete feature inventory.
+
+For each subsystem classify its status using:
+Implemented and verified,
+Implemented but verification incomplete,
+Partially implemented,
+Experimental,
+Parsed but not lowered,
+Unsupported,
+Not implemented,
+Environment blocked.
+
+STEP 4 — TEST BASELINE
+Run appropriate read-only or non-destructive tests
+where possible.
+
+Record:
+- Existing test suites.
+- Number of tests passed.
+- Number failed.
+- Number skipped.
+- Environment failures.
+- Formatting results.
+- Build results.
+- Existing warnings.
+
+Do not repair defects during this assignment.
+
+STEP 5 — DEPENDENCY MAP
+Identify the actual dependencies between:
+Language, compiler, NIR, runtime, backends,
+standard library, frameworks, database,
+developer tooling and platforms.
+
+STEP 6 — REPORT
+Produce:
+docs/production/PRODUCTION_1_0_BASELINE.md
+
+If creating the document would overwrite an existing
+file, inspect and preserve the existing content.
+Do not overwrite blindly.
+
+DELIVERABLES:
+- Baseline report.
+- Repository status.
+- Feature inventory.
+- Dependency map.
+- Test baseline.
+- Prioritised development blockers.
+
+STOP CONDITION:
+Do not modify compiler or runtime implementation.
+Do not start Module 3.0 Gate 2.
+Submit the report and wait for approval.
+```
+
+**Acceptance:** Actual repository state, existing modifications, project architecture and test baseline are accurately documented.
+
+---
+
+## PROMPT 02 — A1: Module 3.0 Gate 2 Corrective Implementation
+
+**Objective:** Resolve the previously authorised D1–D9 defects.
+
+```text
+You are the Principal Compiler Engineer implementing
+NEXORA Module 3.0 Gate 2.
+
+This work has already received implementation authorisation.
+
+FIRST:
+Verify the actual repository baseline and the approved
+Module 3.0 Gate 1 audit findings.
+
+Do not assume commit f883a45 is still the current HEAD.
+Do not reset or rewrite history.
+
+IMPLEMENT THE APPROVED WORK PACKAGES:
+
+WP-1 — Canonical type names
+Resolve inconsistent identities between:
+- Dotted module paths.
+- Imported names.
+- Namespace-qualified names.
+- Nested generic annotations.
+- Equivalent canonical type references.
+
+WP-2 — Declared-first generic resolution
+Ensure user-declared types are resolved before
+incorrectly applying builtin generic arity rules.
+
+Preserve correct validation for actual builtin types.
+
+WP-3 — Cross-module implementation resolution
+Resolve qualified impl-block targets and trait names.
+Ensure imported and cross-module implementations
+are recognised consistently.
+
+WP-4 — Tagged type identities
+Eliminate unsafe identity collisions involving:
+- Generic type parameters.
+- Nominal user types.
+- Reference types.
+- Map types.
+- Generic instances.
+
+Implement deterministic collision protection.
+
+Do not widen the type identity representation or
+change its public representation without approval.
+
+WP-5 — Runtime type names and catch parity
+Resolve string-based and lossy runtime type dispatch.
+
+Ensure VM and JavaScript backends agree on:
+- Generic catch behaviour.
+- User-defined types.
+- Primitive types.
+- Integer and floating-point distinctions.
+
+WP-6 — Human-readable diagnostics
+Replace raw internal type hashes and opaque
+generic representations with readable diagnostics.
+
+WP-7 — Documentation and regression coverage
+Update relevant documentation and add tests for
+every reproduced defect.
+
+REQUIRED REGRESSION TESTS:
+D1 through D9 from the accepted Gate 1 report.
+
+VERIFICATION:
+- Focused tests.
+- Generics tests.
+- Type-system tests.
+- Ownership tests.
+- Compiler tests.
+- Existing Module 2.2–2.7 regression tests.
+- VM and JavaScript parity tests.
+- Full workspace tests.
+- Formatting.
+- Build.
+- Clippy, reporting pre-existing warnings separately.
+
+Do not silently modify unrelated behaviour.
+
+REPOSITORY PROTECTION:
+Preserve existing changes.
+No staging, committing, pushing or history operations.
+
+DELIVERABLE:
+Produce a complete Module 3.0 Gate 2 implementation report.
+
+STOP:
+Do not start A2 or Module 3.1.
+Wait for approval.
+```
+
+**Acceptance:** All D1–D9 defects have reproducible regression tests and verified resolutions, or explicitly documented blockers.
+
+---
+
+## PROMPT 03 — A2: Canonical Names, Namespaces and Module Resolution
+
+```text
+Implement the NEXORA canonical naming and module resolution
+programme.
+
+OBJECTIVES:
+1. Establish one authoritative canonical naming model.
+2. Resolve module-qualified declarations consistently.
+3. Resolve imports and aliases deterministically.
+4. Support nested module paths.
+5. Resolve types across module boundaries.
+6. Resolve functions and declarations across modules.
+7. Resolve cross-module implementation blocks.
+8. Prevent name shadowing from silently changing type identity.
+9. Provide useful unknown-name diagnostics.
+10. Preserve existing working import behaviour.
+
+Inspect the existing implementation before choosing
+the architecture.
+
+Do not create a second competing name resolver.
+
+TEST:
+- Local declarations.
+- Imported declarations.
+- Aliases.
+- Nested modules.
+- Circular imports where supported.
+- Duplicate declarations.
+- Ambiguous imports.
+- Cross-module generic declarations.
+- Cross-module implementations.
+- Dotted and canonical path equivalence.
+
+DOCUMENT:
+Canonical naming rules and module resolution semantics.
+
+STOP after the A2 report.
+```
+
+## PROMPT 04 — A3: Complete Generic Type System
+
+```text
+Develop the generic type system toward production quality.
+
+SCOPE:
+- Generic functions.
+- Generic structs.
+- Generic methods.
+- Multiple type parameters.
+- Nested generic types.
+- Explicit generic arguments.
+- Generic inference.
+- Generic constraints.
+- Trait/interface bounds where supported.
+- Generic aliases according to the chosen specification.
+- Generic return types.
+- Generic references.
+- Cross-module generics.
+- Type substitution.
+- Generic instance identity.
+- Generic diagnostics.
+
+Define a coherent distinction between:
+Type parameters, nominal types, structural types,
+type instances and runtime type information.
+
+Evaluate monomorphisation versus type erasure.
+Select and document a consistent strategy.
+Do not implement two incompatible strategies.
+
+Reject unsupported constructs explicitly.
+
+TEST:
+Positive and negative generic programs,
+nested instantiation, constraint failures,
+method calls, imports and backend behaviour.
+
+STOP after A3.
+```
+
+## PROMPT 05 — A4: Static Type Safety and Semantic Enforcement
+
+```text
+Strengthen NEXORA's static semantic analysis.
+
+SCOPE:
+- Assignment compatibility.
+- Function argument validation.
+- Return type validation.
+- Struct field assignment.
+- Enum payload validation.
+- Array element validation.
+- Map key/value validation.
+- Reference read/write validation.
+- Mutable and immutable references.
+- Ownership transfer.
+- Use-after-move detection.
+- Borrow conflicts.
+- Generic substitution checks.
+- Function overload or dispatch rules, if supported.
+- Unknown and dynamic type boundaries.
+
+No invalid typed assignment should silently pass
+because an internal type was converted to Unknown.
+
+Define the exact semantics of dynamic or Unknown types.
+
+TEST:
+Compile-time positive and negative cases.
+Ensure runtime and compile-time behaviour agree.
+
+STOP after A4.
+```
+
+## PROMPT 06 — A5: Language Completeness
+
+```text
+Complete the supported NXL language constructs.
+
+First inventory all syntax accepted by the parser.
+Compare each construct with:
+- AST representation.
+- HIR lowering.
+- NIR lowering.
+- Runtime execution.
+- Backend support.
+- Documentation.
+
+Address the highest-priority missing language features:
+- Tuples.
+- Map literals.
+- Set literals.
+- Collection operations.
+- Pattern matching.
+- Conditional expressions.
+- String indexing.
+- String iteration.
+- Array iteration.
+- Nested aggregate operations.
+- Optional and Result operations.
+- Error propagation.
+- Null-related constructs.
+- Methods and closures.
+- Other specification-required constructs.
+
+Do not implement a syntax feature only at parser level.
+
+For every accepted feature, establish its complete
+semantic and execution path.
+
+Unsupported syntax must produce clear diagnostics.
+
+Preserve backward compatibility unless a change is
+explicitly justified and documented.
+
+STOP after A5.
+```
+
+## PROMPT 07 — A6: Diagnostics and Error Reporting
+
+```text
+Implement a consistent diagnostic architecture.
+
+REQUIREMENTS:
+- Structured diagnostic representation.
+- Stable diagnostic codes.
+- Error severity.
+- File path.
+- Line and column.
+- Source spans.
+- Related source locations.
+- Multi-file diagnostic correctness.
+- Human-readable type names.
+- Helpful expected-versus-actual messages.
+- Parser and compiler diagnostic consistency.
+- Useful suggestions where reliable.
+- No raw internal hashes in normal user-facing errors.
+
+Test malformed syntax, invalid types, imports,
+generics, ownership and backend failures.
+
+Do not introduce an unreliable suggestion engine.
+
+STOP after A6.
+```
+
+## PROMPT 08 — A7: Language Specification Conformance
+
+```text
+Reconcile the NEXORA language specification
+with the actual implementation.
+
+Inspect:
+- Language specification.
+- Grammar.
+- Compiler behaviour.
+- Runtime behaviour.
+- Tests.
+- Tutorials.
+- Examples.
+
+For every language feature, record:
+Syntax, semantics, type rules, execution behaviour,
+backend support and limitations.
+
+Remove inaccurate production claims.
+
+Produce a versioned language specification
+and a conformance test index.
+
+Do not silently redefine existing language semantics.
+
+STOP after A7.
+```
+
+---
+
+# PROGRAMME B: COMPILER, NIR AND RUNTIME
+
+## PROMPT 09 — B1: NIR Architecture Completion
+
+```text
+Bring the NEXORA Intermediate Representation
+toward a complete, verifiable compiler IR.
+
+SCOPE:
+- Stable type representation.
+- Complete instruction definitions.
+- Operand validation.
+- Result type validation.
+- Definition/use validation.
+- Control-flow validation.
+- Branch target validation.
+- Dominance and reachability.
+- Metadata consistency.
+- Debug source spans.
+- Cross-function references.
+- Module references.
+- Foreign ABI metadata.
+- Loop metadata.
+- Aggregate instruction validation.
+- Dispatch instruction validation.
+
+Every instruction emitted by a compiler pass
+must be understood by the verifier.
+
+Create negative tests using deliberately malformed IR.
+
+Do not remove valid compiler functionality
+to make verifier tests pass.
+
+STOP after B1.
+```
+
+## PROMPT 10 — B2: Compiler Pipeline Completion
+
+```text
+Complete the NEXORA compiler pipeline.
+
+SCOPE:
+- Lexer.
+- Parser.
+- AST.
+- Name resolution.
+- Semantic analysis.
+- Type checking.
+- HIR.
+- NIR lowering.
+- Optimisation passes.
+- Backend interfaces.
+- Source mapping.
+- Compiler diagnostics.
+- Deterministic compilation.
+
+Define clear contracts between compiler stages.
+
+Every transformation must preserve program semantics.
+
+Add intermediate representation inspection
+and compiler debugging capabilities.
+
+Test both successful and invalid programs.
+
+STOP after B2.
+```
+
+## PROMPT 11 — B3: NXR Runtime Architecture
+
+```text
+Develop NXR into a stable runtime architecture.
+
+SCOPE:
+- Value representation.
+- Primitive values.
+- Aggregate values.
+- Functions and closures.
+- Object representation.
+- Runtime type information.
+- Error and exception handling.
+- Module loading.
+- Resource management.
+- Runtime configuration.
+- Host interface.
+- Runtime diagnostics.
+
+Define runtime contracts independently of
+individual backend implementation details.
+
+Document the runtime lifecycle and failure model.
+
+STOP after B3.
+```
+
+## PROMPT 12 — B4: Memory and Ownership Model
+
+```text
+Establish a documented, enforceable memory model.
+
+Evaluate:
+- Allocation.
+- Deallocation.
+- Reference counting or tracing GC.
+- Ownership transfer.
+- Borrow checking.
+- Mutable aliasing.
+- Immutable aliasing.
+- Lifetimes.
+- Closure captures.
+- Resource ownership.
+- Cyclic references.
+- FFI memory boundaries.
+- Memory exhaustion.
+- Thread safety.
+
+Select an architecture appropriate to NEXORA.
+
+Do not claim memory safety without evidence.
+
+Provide tests for use-after-free, aliasing,
+resource leaks, invalid references and concurrency.
+
+Document what the language guarantees and
+what it does not guarantee.
+
+STOP after B4.
+```
+
+## PROMPT 13 — B5: Functions and Closures
+
+```text
+Complete function and closure execution.
+
+SCOPE:
+- Nested functions.
+- Recursive functions.
+- Lexical captures.
+- Mutable captures.
+- Immutable captures.
+- Upvalues.
+- Closure allocation.
+- Closure lifetime.
+- Function values.
+- Higher-order functions.
+- Callback integration.
+- Cross-module function references.
+
+Ensure VM, JavaScript, native and WASM
+behaviour agrees where supported.
+
+Test escaping closures and nested captures.
+
+STOP after B5.
+```
+
+## PROMPT 14 — B6: Asynchronous Execution and Concurrency
+
+```text
+Develop NEXORA's concurrency architecture.
+
+SCOPE:
+- Tasks.
+- Async functions.
+- Await semantics.
+- Scheduler.
+- Cancellation.
+- Timers.
+- Channels.
+- Synchronisation.
+- Shared state.
+- Thread safety.
+- Deadlock considerations.
+- Error propagation.
+- Resource cleanup.
+
+Define execution semantics before implementing
+backend-specific scheduling.
+
+Test races, cancellation, failures, resource
+cleanup and concurrency stress.
+
+Do not advertise concurrency primitives that
+are only parsed or represented in IR.
+
+STOP after B6.
+```
+
+## PROMPT 15 — B7: System Interfaces
+
+```text
+Implement the runtime's system interfaces.
+
+SCOPE:
+- Filesystem.
+- Directory operations.
+- Networking.
+- HTTP.
+- Sockets where supported.
+- Process management.
+- Environment variables.
+- Streams.
+- Serialization.
+- Foreign function interface.
+- Platform-specific system APIs.
+
+Establish portable interfaces and clearly
+separate platform-specific implementations.
+
+Apply security controls to file paths, process
+execution, networking and external input.
+
+Test permissions, failure handling and resource cleanup.
+
+STOP after B7.
+```
+
+---
+
+# PROGRAMME C: EXECUTION BACKENDS
+
+## PROMPT 16 — C1: VM Backend Completion
+
+```text
+Complete the NEXORA VM backend.
+
+Ensure every supported NIR instruction has
+a correct runtime implementation.
+
+SCOPE:
+- Instruction execution.
+- Stack and frame management.
+- Functions.
+- Closures.
+- References.
+- Aggregates.
+- Exceptions.
+- Runtime services.
+- Debugging support.
+- Resource handling.
+- Runtime diagnostics.
+
+Remove misleading unsupported execution paths.
+
+Build a VM conformance suite.
+
+STOP after C1.
+```
+
+## PROMPT 17 — C2: JavaScript Backend Completion
+
+```text
+Complete the JavaScript backend.
+
+REQUIREMENTS:
+- Consistent type semantics.
+- Correct generic behaviour.
+- Runtime type information where required.
+- Closures.
+- Error handling.
+- Async execution.
+- Modules.
+- Standard library integration.
+- Browser support where advertised.
+- Server-side support where advertised.
+- Source maps.
+- Reliable generated code.
+
+Avoid relying on JavaScript's implicit behaviour
+where NXL semantics require explicit enforcement.
+
+Test generated programs in real target environments.
+
+STOP after C2.
+```
+
+## PROMPT 18 — C3: Native Backend
+
+```text
+Develop a genuine NEXORA native compilation backend.
+
+First evaluate appropriate compiler infrastructure
+and target architecture choices.
+
+SCOPE:
+- Native code generation.
+- Object files.
+- Linking.
+- Executable generation.
+- Calling conventions.
+- ABI compatibility.
+- Runtime integration.
+- Memory model.
+- Debug symbols.
+- Cross-compilation.
+- Target-specific optimisations.
+
+Do not represent Rust source generation or
+a placeholder backend as complete native compilation.
+
+Select and document the implementation strategy.
+
+Implement only the approved strategy.
+
+Test real generated executables on supported targets.
+
+STOP after C3.
+```
+
+## PROMPT 19 — C4: WebAssembly Backend
+
+```text
+Expand the WebAssembly backend.
+
+SCOPE:
+- Language type support.
+- Functions.
+- Memory.
+- Aggregates.
+- Strings.
+- Collections.
+- Control flow.
+- Runtime interfaces.
+- WASI where supported.
+- Browser integration.
+- Imports and exports.
+- Error handling.
+- Debug information.
+
+Ensure WASM execution matches the NXL specification
+for every advertised capability.
+
+Test real WASM artefacts in supported hosts.
+
+STOP after C4.
+```
+
+## PROMPT 20 — C5: Backend Conformance
+
+```text
+Create one authoritative NEXORA backend
+conformance test programme.
+
+Run the same applicable language test corpus
+against all supported execution backends.
+
+Compare:
+- Output.
+- Errors.
+- Type behaviour.
+- Numeric behaviour.
+- String behaviour.
+- Collections.
+- Functions.
+- Closures.
+- Async behaviour.
+- Runtime services.
+
+Classify unsupported backend features explicitly.
+
+Do not weaken tests to conceal differences.
+
+Produce a backend compatibility matrix.
+
+STOP after C5.
+```
+
+## PROMPT 21 — C6: Cross-Compilation
+
+```text
+Implement cross-compilation and target selection.
+
+SCOPE:
+- Target triples.
+- Architecture selection.
+- Operating system selection.
+- ABI selection.
+- Runtime selection.
+- Dependency compatibility.
+- Target-specific configuration.
+- Reproducible artefacts.
+- Cross-platform testing.
+
+Do not claim a target is supported until
+a real application can be built and executed
+or otherwise validated in its target environment.
+
+STOP after C6.
+```
+
+---
+
+# PROGRAMME D: STANDARD LIBRARY
+
+## PROMPT 22 — D1: Core Standard Library
+
+```text
+Develop the NEXORA core standard library.
+
+SCOPE:
+- Numeric utilities.
+- String operations.
+- Collection utilities.
+- Conversion.
+- Common algorithms.
+- Error handling.
+- Result and optional utilities.
+- Type utilities.
+- Basic iteration.
+
+Define stable, documented APIs.
+
+Avoid unnecessary duplication of language primitives.
+
+Test across supported backends.
+
+STOP after D1.
+```
+
+## PROMPT 23 — D2: Filesystem and Storage Library
+
+```text
+Implement portable filesystem and storage APIs.
+
+SCOPE:
+- Files.
+- Directories.
+- Paths.
+- Streams.
+- File metadata.
+- Permissions.
+- Temporary files.
+- Storage errors.
+- Resource cleanup.
+
+Define platform-specific limitations.
+
+Test real file operations on supported platforms.
+
+STOP after D2.
+```
+
+## PROMPT 24 — D3: Networking Library
+
+```text
+Implement NEXORA networking APIs.
+
+SCOPE:
+- HTTP clients.
+- HTTP server interfaces.
+- Request and response handling.
+- Headers.
+- Status codes.
+- Query parameters.
+- TLS integration.
+- DNS integration.
+- Socket APIs where supported.
+- Timeouts.
+- Streaming.
+- Error handling.
+
+Ensure secure defaults.
+
+Test actual network operations in controlled environments.
+
+STOP after D3.
+```
+
+## PROMPT 25 — D4: Data and Serialization
+
+```text
+Implement data interchange and serialization.
+
+SCOPE:
+- JSON.
+- Structured text formats where justified.
+- Encoding and decoding.
+- Validation.
+- Schema support where appropriate.
+- Streaming serialization.
+- Error handling.
+
+Ensure round-trip correctness and safe handling
+of malformed or oversized input.
+
+STOP after D4.
+```
+
+## PROMPT 26 — D5: Cryptography and Security APIs
+
+```text
+Develop secure cryptographic interfaces.
+
+SCOPE:
+- Cryptographic hashing.
+- Secure random generation.
+- Digital signatures.
+- Key management interfaces.
+- Certificate handling.
+- TLS integration.
+- Secure comparison.
+- Secret handling.
+
+Use established, maintained cryptographic
+implementations rather than inventing primitives.
+
+Document security limitations.
+
+Run appropriate cryptographic test vectors.
+
+STOP after D5.
+```
+
+## PROMPT 27 — D6: Time and Concurrency Utilities
+
+```text
+Develop standard time and concurrency utilities.
+
+SCOPE:
+- Time and date.
+- Duration.
+- Timers.
+- Scheduling.
+- Async helpers.
+- Channels.
+- Synchronisation utilities.
+- Cancellation.
+- Retry policies.
+
+Ensure semantics match the NXR runtime.
+
+Test precision, cancellation, scheduling and races.
+
+STOP after D6.
+```
+
+## PROMPT 28 — D7: Standard Library Conformance
+
+```text
+Unify and verify the complete NEXORA standard library.
+
+Create:
+- Stable API inventory.
+- API versioning policy.
+- Cross-backend tests.
+- Error conventions.
+- Documentation.
+- Examples.
+- Deprecation policy.
+
+Ensure every documented API is implemented
+on every target where it is advertised.
+
+STOP after D7.
+```
+
+---
+
+# PROGRAMME E: NEXORA FRAMEWORKS
+
+## PROMPT 29 — E1: NUF Framework Core
+
+```text
+Develop the NEXORA Universal Framework core.
+
+Priority:
+NXL-authored application routes and handlers.
+
+SCOPE:
+- Application lifecycle.
+- Routing.
+- Route parameters.
+- Request objects.
+- Response objects.
+- Handler functions.
+- Middleware contracts.
+- Error handling.
+- Static resources.
+- Configuration.
+
+Avoid permanent dependence on Rust-only route handlers.
+
+Demonstrate complete NXL-authored applications.
+
+STOP after E1.
+```
+
+## PROMPT 30 — E2: NUF Production Web Services
+
+```text
+Extend NUF into a production web framework.
+
+SCOPE:
+- Middleware.
+- Authentication.
+- Authorisation.
+- Sessions.
+- Cookies.
+- Validation.
+- File uploads.
+- API routing.
+- CSRF protection where applicable.
+- Security headers.
+- Rate limiting.
+- Logging.
+- Error handling.
+- Production configuration.
+
+Test against common web security threats.
+
+Demonstrate a real database-backed application.
+
+STOP after E2.
+```
+
+## PROMPT 31 — E3: NDB Core
+
+```text
+Develop NEXORA Database core.
+
+SCOPE:
+- Database connection interfaces.
+- Drivers.
+- Connection configuration.
+- Queries.
+- Parameterised statements.
+- Results.
+- Models.
+- Error handling.
+- Connection lifecycle.
+
+Select supported databases based on practical
+maintenance and compatibility considerations.
+
+Do not simulate successful database operations.
+
+Test against real database engines.
+
+STOP after E3.
+```
+
+## PROMPT 32 — E4: NDB Production Services
+
+```text
+Complete NDB production capabilities.
+
+SCOPE:
+- Transactions.
+- Rollback.
+- Connection pooling.
+- Migrations.
+- Query builder.
+- ORM capabilities where justified.
+- Relationship handling.
+- Index support.
+- Concurrent access.
+- Recovery.
+- Database observability.
+
+Define database compatibility clearly.
+
+Test data integrity and transaction behaviour.
+
+STOP after E4.
+```
+
+## PROMPT 33 — E5: NUI Core
+
+```text
+Develop the NEXORA UI component system.
+
+SCOPE:
+- Component model.
+- Rendering contracts.
+- Component lifecycle.
+- State.
+- Events.
+- Properties.
+- Layout.
+- Styling.
+- Accessibility contracts.
+- Application state management.
+
+Separate platform-independent APIs
+from platform-specific adapters.
+
+Demonstrate reusable components.
+
+STOP after E5.
+```
+
+## PROMPT 34 — E6: NUI Web Adapter
+
+```text
+Implement the NUI web adapter.
+
+SCOPE:
+- Browser rendering.
+- DOM integration.
+- Events.
+- State updates.
+- Navigation.
+- Styling.
+- Accessibility.
+- Responsive layouts.
+- Production asset generation.
+- Browser compatibility.
+
+Build and test actual browser applications.
+
+STOP after E6.
+```
+
+## PROMPT 35 — E7: NUI Desktop Adapter
+
+```text
+Develop NUI desktop support.
+
+Targets:
+Windows, Linux and macOS.
+
+SCOPE:
+- Windows and application lifecycle.
+- Native UI integration.
+- Events.
+- File access.
+- Window management.
+- Desktop notifications where supported.
+- Packaging.
+- OS integration.
+
+Select and document a sustainable native UI architecture.
+
+Test real desktop application artefacts.
+
+STOP after E7.
+```
+
+## PROMPT 36 — E8: NUI Android Adapter
+
+```text
+Develop production Android support for NEXORA.
+
+Inspect the existing apps/android implementation
+before making changes.
+
+SCOPE:
+- Application lifecycle.
+- Native rendering or approved UI runtime.
+- Networking.
+- Permissions.
+- Storage.
+- Navigation.
+- Background operations.
+- Notifications where supported.
+- Native integration.
+- Gradle builds.
+- Signing.
+- Release APK/AAB packaging.
+
+Test on actual Android devices or reliable emulators.
+
+A successful APK build alone is not sufficient.
+
+Preserve existing Android implementation work.
+
+STOP after E8.
+```
+
+## PROMPT 37 — E9: NUI iOS Adapter
+
+```text
+Develop production iOS support.
+
+SCOPE:
+- Application lifecycle.
+- UI rendering.
+- Events.
+- Networking.
+- Storage.
+- Permissions.
+- Notifications where supported.
+- Native integration.
+- Signing.
+- Distribution packaging.
+
+Define the minimum supported iOS version
+and required Apple toolchain.
+
+Do not claim successful iOS builds without
+actual toolchain and device/simulator evidence.
+
+STOP after E9.
+```
+
+## PROMPT 38 — E10: Full-Stack Application Integration
+
+```text
+Integrate NXL, NXR, NUF, NDB and NUI.
+
+Build representative complete applications:
+1. Database-backed web application.
+2. REST API application.
+3. Desktop application.
+4. Android application.
+5. iOS application where supported.
+6. Shared application logic across targets.
+
+Test authentication, persistence, validation,
+errors, networking and deployment.
+
+Identify integration gaps rather than hiding them
+with mock implementations.
+
+STOP after E10.
+```
+
+---
+
+# PROGRAMME F: DEVELOPER ECOSYSTEM
+
+## PROMPT 39 — F1: NXP Local Package Manager
+
+```text
+Complete NXP local package management.
+
+SCOPE:
+- Project manifests.
+- Dependencies.
+- Version constraints.
+- Lockfiles.
+- Local packages.
+- Dependency graph.
+- Installation.
+- Removal.
+- Updates.
+- Integrity validation.
+
+Ensure deterministic resolution.
+
+STOP after F1.
+```
+
+## PROMPT 40 — F2: NXP Remote Package Registry
+
+```text
+Develop the NEXORA remote package registry.
+
+SCOPE:
+- Registry API.
+- Authentication.
+- Publishing.
+- Package metadata.
+- Downloading.
+- Versioning.
+- Namespace ownership.
+- Integrity verification.
+- Dependency resolution.
+- Package moderation and abuse controls.
+
+Define a secure registry protocol.
+
+Test publishing and installing packages
+from independent environments.
+
+STOP after F2.
+```
+
+## PROMPT 41 — F3: NLS Language Server
+
+```text
+Develop NEXORA Language Server.
+
+SCOPE:
+- Diagnostics.
+- Completion.
+- Hover information.
+- Definition navigation.
+- References.
+- Rename.
+- Symbols.
+- Workspace indexing.
+- Import resolution.
+- Formatting integration.
+
+Implement supported Language Server Protocol
+features correctly.
+
+Test with at least one real editor.
+
+STOP after F3.
+```
+
+## PROMPT 42 — F4: Debugger
+
+```text
+Develop the NEXORA debugging system.
+
+SCOPE:
+- Breakpoints.
+- Stepping.
+- Call stack.
+- Variables.
+- Watch expressions.
+- Exceptions.
+- Source mapping.
+- Runtime state.
+- Debug protocol.
+- Backend integration.
+
+Do not simulate variable inspection.
+
+Demonstrate debugging real NXL programs.
+
+STOP after F4.
+```
+
+## PROMPT 43 — F5: Formatter and Linter
+
+```text
+Complete NEXORA formatting and linting tools.
+
+Formatter:
+- Consistent syntax formatting.
+- Configurable rules.
+- Stable output.
+- Idempotence.
+
+Linter:
+- Semantic checks.
+- Suspicious code.
+- Unused declarations.
+- Type-related warnings.
+- Unsafe patterns.
+- Deprecated APIs.
+
+Do not label whitespace trimming as a complete formatter
+or a command alias as a complete linter.
+
+STOP after F5.
+```
+
+## PROMPT 44 — F6: NIDE Integrated Development Environment
+
+```text
+Develop NEXORA IDE.
+
+SCOPE:
+- Project creation.
+- Workspace management.
+- Editor integration.
+- Syntax highlighting.
+- Diagnostics.
+- Completion.
+- Build.
+- Run.
+- Test.
+- Debug.
+- Package management.
+- Documentation access.
+- Project templates.
+
+Use stable compiler and NLS interfaces.
+
+Ensure the IDE invokes real compiler and runtime
+operations rather than displaying hardcoded results.
+
+STOP after F6.
+```
+
+## PROMPT 45 — F7: Documentation and Learning Ecosystem
+
+```text
+Complete NEXORA's developer documentation.
+
+Deliver:
+- Installation guide.
+- Getting started.
+- Language tutorial.
+- Language reference.
+- Compiler documentation.
+- Runtime documentation.
+- Standard library reference.
+- NUF documentation.
+- NDB documentation.
+- NUI documentation.
+- NXP documentation.
+- NLS documentation.
+- NIDE documentation.
+- Platform guides.
+- Migration guides.
+- Troubleshooting.
+- Examples and sample projects.
+
+Execute documentation examples against the
+actual release candidate.
+
+Clearly identify experimental capabilities.
+
+STOP after F7.
+```
+
+---
+
+# PROGRAMME G: PRODUCTION ENGINEERING AND DISTRIBUTION
+
+## PROMPT 46 — G1: CI/CD and Reproducible Builds
+
+```text
+Implement production build infrastructure.
+
+SCOPE:
+- Windows CI.
+- Linux CI.
+- macOS CI.
+- Compiler tests.
+- Runtime tests.
+- Backend conformance.
+- Framework integration tests.
+- Platform build tests.
+- Artefact generation.
+- Build reproducibility.
+- Release automation.
+
+Ensure failed tests fail the pipeline.
+
+Do not weaken CI requirements to achieve green builds.
+
+STOP after G1.
+```
+
+## PROMPT 47 — G2: Security Engineering
+
+```text
+Strengthen NEXORA security.
+
+SCOPE:
+- Threat modelling.
+- Dependency inventory.
+- Vulnerability scanning.
+- Secure package verification.
+- Secrets management.
+- Runtime sandboxing where supported.
+- FFI boundaries.
+- Input validation.
+- Authentication and authorisation.
+- Secure build infrastructure.
+- Supply-chain integrity.
+
+Add automated security checks.
+
+Distinguish automated scanning from actual
+penetration testing.
+
+STOP after G2.
+```
+
+## PROMPT 48 — G3: Performance and Reliability
+
+```text
+Establish NEXORA performance and reliability standards.
+
+SCOPE:
+- Compiler benchmarks.
+- Runtime benchmarks.
+- Memory benchmarks.
+- Startup time.
+- Application latency.
+- Concurrency.
+- Stress testing.
+- Resource exhaustion.
+- Failure recovery.
+- Regression benchmarks.
+
+Use documented test environments and repeatable methods.
+
+Do not invent benchmark results.
+
+STOP after G3.
+```
+
+## PROMPT 49 — G4: Installers and Distribution
+
+```text
+Develop production distribution for NEXORA.
+
+Targets:
+- Windows.
+- Linux.
+- macOS.
+
+Deliver:
+- Compiler binaries.
+- Runtime binaries.
+- CLI.
+- Standard library.
+- Package manager.
+- Templates.
+- Documentation.
+- Required dependencies.
+- Installation scripts.
+- Uninstallation procedures.
+- Upgrade mechanisms.
+
+Test installation on clean environments.
+
+Include version information, checksums and
+release provenance.
+
+STOP after G4.
+```
+
+## PROMPT 50 — G5: Versioning and Compatibility Policy
+
+```text
+Establish NEXORA release governance.
+
+Define:
+- Semantic versioning policy.
+- Language compatibility.
+- Compiler compatibility.
+- Runtime compatibility.
+- Package compatibility.
+- Deprecation policy.
+- Migration policy.
+- Long-term support policy.
+- Security update policy.
+- Release support lifecycle.
+
+Document what qualifies as a breaking change.
+
+STOP after G5.
+```
+
+## PROMPT 51 — G6: Production Documentation and Support
+
+```text
+Prepare production operations documentation.
+
+SCOPE:
+- Installation.
+- Configuration.
+- Deployment.
+- Upgrades.
+- Rollback where supported.
+- Troubleshooting.
+- Security.
+- Backup and recovery where applicable.
+- Platform compatibility.
+- Support policy.
+- Known limitations.
+
+Ensure all instructions match actual release artefacts.
+
+STOP after G6.
+```
+
+## PROMPT 52 — G7: Release Candidate Assembly
+
+```text
+Prepare NEXORA Production Release 1.0
+Release Candidate.
+
+Do not implement new features unless explicitly
+authorised as a release blocker correction.
+
+ASSEMBLE:
+- Compiler.
+- Runtime.
+- Standard library.
+- Backends.
+- Frameworks.
+- Database.
+- UI adapters.
+- Package manager.
+- Developer tools.
+- Installers.
+- Documentation.
+- Release manifests.
+
+Produce:
+1. Versioned release candidate.
+2. Artefact inventory.
+3. Platform support matrix.
+4. Test evidence.
+5. Known limitations.
+6. Security scan results.
+7. Dependency inventory.
+8. Installation evidence.
+9. Build reproducibility evidence.
+10. Audit evidence index.
+
+Freeze the feature scope for audit.
+
+Do not publish Production 1.0.
+
+STOP and await approval for the final audit.
+```
+
+---
+
+# PART III — FINAL COMPREHENSIVE AUDIT AND RELEASE
+
+## PROMPT 53 — H1: Independent Production Readiness Audit
+
+```text
+You are an independent Principal Software Auditor
+and Compiler/Platform Security Specialist.
+
+Your task is to conduct the final comprehensive
+NEXORA Production Release 1.0 audit.
+
+This is an independent verification exercise.
+
+Do not assume the development team is correct.
+Do not accept documentation as proof of implementation.
+
+AUDIT THE RELEASE CANDIDATE:
+
+1. Language specification and semantics.
+2. Parser and compiler.
+3. Type system.
+4. NIR and verification.
+5. Runtime and memory model.
+6. Functions and closures.
+7. Concurrency.
+8. System interfaces.
+9. VM backend.
+10. JavaScript backend.
+11. Native backend.
+12. WebAssembly backend.
+13. Standard library.
+14. NUF.
+15. NDB.
+16. NUI.
+17. Android.
+18. iOS.
+19. Desktop.
+20. NXP.
+21. NLS.
+22. Debugger.
+23. Formatter and linter.
+24. NIDE.
+25. CI/CD.
+26. Security.
+27. Performance.
+28. Installers and distribution.
+29. Documentation.
+30. Compatibility and support.
+
+EVIDENCE REQUIREMENTS:
+- Inspect actual source code.
+- Run appropriate tests.
+- Reproduce important claims.
+- Test real application workflows.
+- Inspect generated artefacts.
+- Test platform support.
+- Verify security controls.
+- Verify installation and upgrade workflows.
+- Compare specification against actual behaviour.
+
+Do not rely only on existing test summaries.
+
+CLASSIFY FINDINGS:
+Critical, High, Medium, Low, Informational.
+
+PRODUCE:
+- Executive audit report.
+- Technical findings.
+- Reproduction instructions.
+- Evidence references.
+- Risk classification.
+- Remediation recommendations.
+- Platform support verdict.
+- Backend conformance verdict.
+- Security verdict.
+- Release readiness verdict.
+
+Do not modify production implementation
+during the audit.
+
+STOP after submitting the audit report.
+```
+
+## PROMPT 54 — H2: Audit Remediation
+
+```text
+Implement only the approved findings from
+the NEXORA Production 1.0 audit.
+
+For each finding:
+1. Confirm reproduction.
+2. Identify root cause.
+3. Identify affected components.
+4. Propose the smallest safe correction.
+5. Implement approved correction.
+6. Add regression tests.
+7. Run affected test suites.
+8. Update documentation.
+9. Produce evidence.
+
+Do not silently expand scope.
+
+Preserve all existing user work.
+
+STOP after the approved remediation batch.
+Wait for approval before continuing.
+```
+
+## PROMPT 55 — H3: Final Audit Verification
+
+```text
+Verify the approved audit remediation.
+
+Reproduce each previously reported finding.
+
+Confirm:
+- Resolved.
+- Partially resolved.
+- Unresolved.
+- Deferred with approved exception.
+
+Run relevant regression suites.
+
+Update the audit findings register.
+
+Do not close findings without evidence.
+
+Produce the final audit verification report.
+
+STOP.
+```
+
+## PROMPT 56 — I1: Production Release 1.0
+
+```text
+You are the NEXORA Release Manager.
+
+Prepare the final Production Release 1.0
+publication package.
+
+Preconditions:
+- Final audit approved.
+- Critical and high-severity blockers resolved
+  or formally accepted through approved exceptions.
+- Release artefacts verified.
+- Platform support matrix approved.
+- Documentation approved.
+- Distribution checks passed.
+
+Prepare:
+- Versioned release binaries.
+- Source release package.
+- Installation packages.
+- Checksums.
+- Release notes.
+- Changelog.
+- Documentation.
+- Compatibility matrix.
+- Known limitations.
+- Security advisories where applicable.
+- Upgrade instructions.
+- Support and maintenance policy.
+
+Verify all published download links and artefacts.
+
+Do not claim a platform is supported unless
+its acceptance evidence exists.
+
+Do not publish, tag, push or modify Git history
+without explicit release-publication authorisation.
+
+Produce the final release report.
+
+STOP.
+```
+
+---
+
+# PART IV — MASTER ACCEPTANCE STANDARD
+
+## 1. Production 1.0 mandatory acceptance
+
+The following are release-level requirements:
+
+| Area | Acceptance requirement |
+|---|---|
+| Language | Documented, consistent and verified semantics |
+| Type system | Deterministic identity and reliable static checks |
+| Compiler | Complete supported pipeline |
+| NIR | Verified instruction and control-flow integrity |
+| Runtime | Documented and tested execution model |
+| Memory | Enforceable, accurately documented guarantees |
+| Backends | Conformance across every advertised backend |
+| Standard library | Stable and documented APIs |
+| NUF | Real NXL-authored production web applications |
+| NDB | Real database integration and transaction support |
+| NUI | Real applications on advertised platforms |
+| NXP | Secure package resolution and publishing |
+| NLS | Reliable editor integration |
+| Debugger | Real runtime debugging |
+| Formatter/linter | Meaningful and verified operations |
+| NIDE | Integrated development workflow |
+| Security | Security testing and release-blocker resolution |
+| Reliability | Stress, recovery and performance evidence |
+| Distribution | Verified installers and upgrade workflows |
+| Documentation | Accurate, tested and complete release documentation |
+
+## 2. Platform support classification
+
+Every platform must be assigned one of the following:
+
+- Production supported.
+- Supported with limitations.
+- Experimental.
+- Not supported.
+
+A platform cannot be declared production supported without evidence of successful application build, execution, integration and packaging.
+
+## 3. Release blockers
+
+Production Release 1.0 must not proceed with:
+
+- Compiler correctness defects that affect supported language behaviour.
+- Type-system defects that permit invalid programs to execute unexpectedly.
+- Runtime memory corruption or unacceptable resource-safety defects.
+- Backend conformance failures affecting advertised features.
+- Critical security vulnerabilities.
+- Broken installation or upgrade processes.
+- Data integrity defects in supported database operations.
+- Missing mandatory release documentation.
+- Unsupported capabilities advertised as production-ready.
+
+---
+
+# PART V — PROJECT MANAGEMENT AND PROGRESS CONTROL
+
+## Master progress register
+
+Maintain a programme register with these columns:
+
+| Field | Description |
+|---|---|
+| Programme | A, B, C, D, E, F, G, H or I |
+| Module | Unique module identifier |
+| Objective | Intended result |
+| Dependencies | Prerequisite modules |
+| Status | Not started / In progress / Blocked / Submitted / Accepted |
+| Implementation evidence | Files, interfaces and test references |
+| Acceptance evidence | Test and build results |
+| Limitations | Outstanding work |
+| Approval | Pending / Accepted / Rejected |
+
+Update the register after each accepted module.
+
+## Required milestone reporting
+
+At the end of every accepted module, produce:
+
+- A concise executive report.
+- Detailed technical report.
+- Changed-file inventory.
+- Test evidence.
+- Known limitations.
+- Updated progress register.
+- Next module recommendation.
+
+Never infer programme completion from the number of prompts executed.
+
+## Final programme completion definition
+
+NEXORA Production Release 1.0 is complete only when:
+
+1. The approved release scope has been implemented.
+2. All mandatory acceptance criteria have evidence.
+3. The Release Candidate has been assembled.
+4. The independent comprehensive audit has been completed.
+5. Release-blocking findings have been resolved or formally accepted.
+6. Final audit verification has passed.
+7. Production artefacts and documentation are ready.
+8. Publication has been explicitly authorised.
+
+**END OF MASTER DEVELOPMENT PROMPT SERIES**
+
+**Governing principle: Build the complete ecosystem, prove its capabilities, audit the Release Candidate, and only then declare NEXORA Production Release 1.0.**

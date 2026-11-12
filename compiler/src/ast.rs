@@ -34,6 +34,9 @@ pub struct Function {
     pub constraints: Vec<GenericConstraint>,
     pub parameters: Vec<Parameter>,
     pub return_type: Option<String>,
+    /// Where the return type was written, when there is one. A diagnostic
+    /// about the return type points at it rather than at the whole function.
+    pub return_type_span: Option<Span>,
     pub body: Option<Block>,
     pub is_async: bool,
     pub span: Span,
@@ -80,7 +83,11 @@ pub struct TypeAlias {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImplBlock {
     pub trait_name: Option<String>,
+    /// The type list written on the trait head (`impl Repository<Int> for Repo`).
+    pub trait_type_list: Vec<String>,
     pub target: String,
+    /// The type list written on the target (`impl Greeter for Box<Int>`).
+    pub target_type_list: Vec<String>,
     pub methods: Vec<Function>,
     pub span: Span,
 }
@@ -143,6 +150,10 @@ pub enum Statement {
     Let {
         name: String,
         annotation: Option<String>,
+        /// Where the annotation was written, when there is one. A diagnostic
+        /// about the type points at the annotation itself rather than at the
+        /// whole binding.
+        annotation_span: Option<Span>,
         is_const: bool,
         is_mut: bool,
         value: Option<Expression>,

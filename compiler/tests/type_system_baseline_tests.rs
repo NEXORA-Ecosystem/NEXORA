@@ -260,13 +260,10 @@ fn baseline_generic_container_annotations_resolve() {
 }
 
 #[test]
-fn baseline_map_and_set_literals_are_not_lowered_yet() {
-    // Parsed by the grammar, rejected by the lowerer. This is the gap Module
-    // 2.x must close (or document as intentionally unsupported).
-    assert_eq!(
-        compile("map_literal.nxl", r#"let m = {"a": 1};"#),
-        Err("NXL2007".into())
-    );
+fn baseline_map_literals_are_now_lowered_but_sets_are_not() {
+    // P1.2 lowered String-keyed map literals. Set literals are still parsed by
+    // the grammar but rejected by the lowerer.
+    compile_ok("map_literal.nxl", r#"let m = {"a": 1};"#);
     assert_eq!(
         compile("set_literal.nxl", "let s = {1, 2};"),
         Err("NXL2007".into())

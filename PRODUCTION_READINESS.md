@@ -25,11 +25,15 @@ Module 2.7 changes (WP-A through WP-E).
 | Area | Status | Evidence | Known gap |
 | --- | --- | --- | --- |
 | Lexer | Implemented | `lexes_full_operator_set_and_numeric_conventions`, string/interpolation/comment tests, fuzz seeds | Local evidence is Windows-only |
-| Parser | Partially implemented | `language_frontend_tests.rs`; documented forms parse, while `?.`, map/set/tuple literals, tuple/array patterns, `null`, `yield` and `unsafe` are Parsed but not lowered | No multi-error recovery; it stops at the first error |
+| Parser | Partially implemented | `language_frontend_tests.rs`; documented forms parse, while `?.`, set/tuple literals, tuple/array patterns, `null`, `yield` and `unsafe` are Parsed but not lowered | No multi-error recovery; it stops at the first error |
+| Language conformance | Implemented | `specifications/language-conformance.md` classifies every accepted construct; `module_3_1_a5_tests.rs` (30) locks the classification | The classification is only as complete as the grammar; a new construct must be added to the matrix |
+| Specification conformance | Implemented | `module_3_1_a7_tests.rs` (14) compiles every example in the language specification, checks the grammar forms and the specified semantics on the VM and the JavaScript backend | The specification, the grammar and the compiler are reconciled; the deviations that were found are listed in the matrix |
 | HIR and name resolution | Partially implemented | Project/module tests, duplicate and unknown-declaration tests | No privacy (everything public), no re-exports, module declaration is informational |
-| Type checker | Partially implemented | `type_system_baseline_tests.rs` (35, including 13 Module 2.7 tests), `generics_tests.rs` (46) | No trait objects, no flow-sensitive typing; dynamic values stay gradual |
+| Type checker | Partially implemented | `type_system_baseline_tests.rs` (35, including 13 Module 2.7 tests), `generics_tests.rs` (46), `module_3_1_a4_tests.rs` (26) | No trait objects, no flow-sensitive typing; dynamic values stay gradual |
 | Ownership and borrowing | Partially implemented | `ownership_tests.rs` (48), reference-slot tests (WP-A) | Lexical only: no NLL, no lifetime parameters, no alias analysis through aggregates/FFI/shared state; **not a memory-safety proof** |
-| Generic constraints | Partially implemented | `where` validation/enforcement tests (WP-C) | Functions only; no associated types, defaults or lifetime bounds; constraints on type declarations are rejected |
+| Generic constraints | Partially implemented | `where` validation/enforcement tests (WP-C), `module_3_1_a3_tests.rs` (19) | Functions and generic methods only; no associated types, defaults or lifetime bounds; constraints on type declarations are rejected |
+| Generic methods | Implemented | `module_3_1_a3_tests.rs` (Module 3.1, A3) | `impl` blocks may declare type parameters or name an instantiation; bodies are erased and every call site instantiates its signature (no monomorphization) |
+| Generic calls with a type parameter | Implemented | `module_3_1_a5_tests.rs` (Module 3.1, A5) | A generic function may pass its own type parameter on (`inner<T>(v)`); the inferred spelling cannot carry one |
 | NIR and verifier | Partially implemented | `compiler_tests.rs` (351), including hand-built negative verifier tests (WP-D) | Verifier covers control flow, definitions, signatures, operand/result types and handler placement for emitted instruction kinds; it is not a semantic proof |
 | VM | Implemented | Language/concurrency/VM suites; authoritative execution path | Native execution is not implemented |
 | JavaScript backend | Partially implemented | Phase 1-6 parity tests, stdlib parity tests | VM-only modules (`std.http`, `std.networking`, `std.concurrency`), FFI and async are rejected with `NXL2007` |
@@ -41,7 +45,8 @@ Module 2.7 changes (WP-A through WP-E).
 | CLI | Implemented | `cli_tests` | Behaviour is covered for the documented commands |
 | Formatter | Partially implemented | `cli_cmd_fmt_normalises_trailing_whitespace` | Normalizes whitespace only; it is not a full pretty-printer |
 | Linter | Not implemented | `cli_parse_lint` | `lint` delegates to the type checker; there are no lint rules |
-| Diagnostics | Partially implemented | Diagnostic-code assertions across suites | One primary diagnostic per compilation with an optional help; no multi-error recovery |
+| Diagnostics | Partially implemented | Diagnostic-code assertions across suites, `module_3_1_a6_tests.rs` (17) | One primary diagnostic per compilation with an optional help; no multi-error recovery *inside* one file (parse errors in different files are reported together). Unsupported constructs are refused with a diagnostic that names the construct |
+| Diagnostic contract | Implemented | `docs/26-diagnostics.md`, `module_3_1_a6_tests.rs` (17) | Every diagnostic carries a stable code, a severity, a message, its file with an exact line and column, an optional help and optional related locations; `--json` always carries every key |
 | Privacy | Not implemented | Module/type tests | Every declaration is public |
 
 ## Semantic limits
@@ -121,3 +126,20 @@ Verdict: the compiler is **not** ready for an NXL 1.0 release candidate. The
 blockers remain the full type system, native backends, complete NIR semantics,
 a production runtime, a hosted registry, NXL-authored server routes, and
 broader NUI adapters. No release tag should be cut until those shrink.
+
+## Open production-readiness defects
+
+Registered rather than fixed, so that they stay visible until they are
+addressed by an authorised change.
+
+| # | Defect | Evidence | Assessment and recommended treatment |
+| --- | --- | --- | --- |
+| PR-1 | The CI Clippy gate is red: `.github/workflows/ci.yml` runs `cargo clippy --all-targets -- -D warnings`, and the tree reports 308 warnings. | 288 are `result_large_err` on `CliError`; the rest are spread over `hir.rs`, `mobile.rs`, `nir.rs`, `project.rs`, `stdlib.rs`, `vm.rs`, `wasm_backend.rs` and two test files. | **Investigated.** `CliError` is 224 bytes (152 before A6), over the lint's 128-byte threshold, so the lint fired before the A-series as well. The threshold cannot be met without changing the type's shape: the realistic options are (a) `CliResult<T> = Result<T, Box<CliError>>`, (b) boxing the string fields, or (c) a targeted `#[allow]` on a deliberate design choice. (a) is the smallest behavioural change — field access auto-derefs, so most call sites and tests are unaffected — but it changes the CLI's public error type and adds one allocation per failure, which is on a cold path. (b) shrinks without an allocation but touches every construction site. (c) is suppression and is explicitly not the answer. Recommendation: (a), as its own change, with the API impact measured and documented. |
+| PR-2 | The language specification described `std.list` builtins that do not exist. | A repository-wide search found the claim and nothing else. | **Fixed.** Module 3.1 (B1) removed the `std.list` claim; Programme B P1.1 made the corrected text true rather than merely honest: the specification §16 and `docs/04-language-reference.md` now document the implemented `std.collections` operations, and a second false claim (`std.map` builtins) found in the same sections was removed. P1.2 extended both documents with the implemented map operations, map literals, the `Map<K, V>` type and the `NXL11018` missing-key code. |
+| PR-3 | NXL cannot reach the web framework, the database or the HTTP layer from NXL code. | The HTTP Phase 0 audit: the framework, the servers and the drivers are Rust-side; NXL had no request/response types, no maps, no JSON values and no collection operations. | **Open by design.** P1.2 made the source-level map value real (literal, `Map<K, V>` type, operations, key iteration, order-independent equality); P1.3 made JSON values real (`std::json::parse`/`stringify`, with the JSON parser's own defects fixed). The request/response bridge (P1.4) and the database bridge (P1.5) remain the authorised packages that follow. |
+| PR-4 | The `http_tests` and `nls_tests` suites are flaky under the parallel workspace run. | Both bind ports; both pass in isolation (16/16, 20/20) and both have failed intermittently in full runs. | **Open.** A scheduling flake, not a code defect; it should be made deterministic (a fixed or ephemeral-port discipline with a retry) so a red full run always means a real failure. |
+
+Two more boundaries are recorded above as scope limits rather than defects:
+the Clippy findings predate the A-series, and the two `ffi_tests` failures are
+environment-blocked (`python` is not installed on this host) and are reported
+as failures, never as passes.

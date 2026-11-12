@@ -1,0 +1,6 @@
+[package]
+name = "json"
+version = "0.1.0"
+description = "JSON parse and stringify over learner data (Programme B, P1.3)"
+entry = "src/main.nxl"
+target = "js"

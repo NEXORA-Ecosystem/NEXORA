@@ -1,4 +1,4 @@
-//! P12 — NXL command-line interface.
+//! P12 â€” NXL command-line interface.
 //!
 //! Implements project scaffolding, build/check/fmt/test, doctor,
 //! package-manager integration (P13), NDB scaffolds (P14) and
@@ -9,10 +9,10 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, DiagnosticNote};
 use crate::source::SourceFile;
 
-// ── Error ─────────────────────────────────────────────────────────────────────
+// â”€â”€ Error â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 /// A command failure, carrying an optional source position so `--json`
 /// consumers get `file`/`line`/`column` alongside `code`/`message`.
@@ -33,6 +33,16 @@ pub struct CliError {
     pub column: Option<usize>,
     /// Optional extra guidance shown alongside the error.
     pub help: Option<String>,
+    /// Related locations the diagnostic points at in addition to its own.
+    pub notes: Vec<DiagnosticNote>,
+    /// The full human-readable rendering (position and source excerpt), when
+    /// the diagnostic could be resolved against its file. The first line of
+    /// it is the stable bare form.
+    pub rendered: Option<String>,
+    /// Further diagnostics that were reported with this one. Parse errors in
+    /// different files are independent, so a project can report several at
+    /// once; the first is the primary.
+    pub additional: Vec<CliError>,
 }
 
 impl CliError {
@@ -45,6 +55,9 @@ impl CliError {
             line: None,
             column: None,
             help: None,
+            notes: Vec::new(),
+            rendered: None,
+            additional: Vec::new(),
         }
     }
 
@@ -56,6 +69,7 @@ impl CliError {
     /// it was resolved against.
     pub fn from_diagnostic_at(diagnostic: Diagnostic, source: &SourceFile) -> Self {
         let (line, column) = source.line_column(diagnostic.span.start);
+        let rendered = diagnostic.render(source);
         Self {
             code: diagnostic.code,
             message: diagnostic.message,
@@ -64,15 +78,30 @@ impl CliError {
             line: Some(line),
             column: Some(column),
             help: diagnostic.help,
+            notes: diagnostic.notes,
+            rendered: Some(rendered),
+            additional: Vec::new(),
         }
     }
 
     /// This error as a machine-readable diagnostic object.
     ///
-    /// The keys are always present — an unknown position is `null`, never a
-    /// missing key — so a consumer can parse `check --json` output without
-    /// probing for field existence.
+    /// The keys are always present â€” an unknown position is `null`, never a
+    /// missing key â€” so a consumer can parse `check --json` output without
+    /// probing for field existence. `notes` and `rendered` are additive: a
+    /// consumer that ignores them still reads the same contract.
     pub fn to_json(&self) -> serde_json::Value {
+        let notes = self
+            .notes
+            .iter()
+            .map(|note| {
+                serde_json::json!({
+                    "message": note.message,
+                    "file": note.file,
+                    "line": note.span.map(|span| span.start),
+                })
+            })
+            .collect::<Vec<_>>();
         serde_json::json!({
             "code": self.code,
             "severity": self.severity,
@@ -81,6 +110,8 @@ impl CliError {
             "line": self.line,
             "column": self.column,
             "help": self.help,
+            "notes": notes,
+            "rendered": self.rendered,
         })
     }
 }
@@ -89,7 +120,9 @@ impl CliError {
 /// errors without `--json`.
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "error[{}]: {}", self.code, self.message)
+        // The bare form is a stable contract: the severity label, the code and
+        // the message, and nothing else on this line.
+        write!(f, "{}[{}]: {}", self.severity, self.code, self.message)
     }
 }
 
@@ -101,10 +134,13 @@ impl From<crate::diagnostic::Diagnostic> for CliError {
             code: d.code,
             message: d.message,
             severity: d.severity.as_str().to_owned(),
-            file: None,
+            file: d.file,
             line: None,
             column: None,
             help: d.help,
+            notes: d.notes,
+            rendered: None,
+            additional: Vec::new(),
         }
     }
 }
@@ -119,6 +155,9 @@ impl From<crate::pkg::PkgError> for CliError {
             line: None,
             column: None,
             help: None,
+            notes: Vec::new(),
+            rendered: None,
+            additional: Vec::new(),
         }
     }
 }
@@ -129,16 +168,21 @@ fn err(code: &str, msg: impl Into<String>) -> CliError {
     CliError::new(code, msg)
 }
 
-/// Resolve a compile-time diagnostic against the file it was compiled from.
+/// Resolve a compile-time diagnostic against the file it was raised in.
 ///
-/// The compiler reports a span without the module that raised it, so the
-/// position is resolved against `path`, the file named for the command. For an
-/// error in that file — the common case — it is exact. A diagnostic raised
-/// inside an imported module carries a span into that module; the numbers then
-/// describe the same byte offset in `path` instead, which is the same
-/// single-buffer approximation the LSP layer (`nls.rs`) already makes.
-/// Threading module identity through diagnostics is a follow-up.
+/// The compiler records the file with every diagnostic, so a diagnostic from
+/// an imported module is resolved against *that* module: the position, the
+/// excerpt and the reported path are exact. A diagnostic without a file (a
+/// missing file, a package error) is resolved against the file the command
+/// names.
 fn located(diagnostic: Diagnostic, path: &Path, text: &str) -> CliError {
+    if let Some(file) = diagnostic.file.clone() {
+        if file != path.display().to_string() {
+            if let Ok(other) = fs::read_to_string(&file) {
+                return CliError::from_diagnostic_at(diagnostic, &SourceFile::new(file, other));
+            }
+        }
+    }
     CliError::from_diagnostic_at(
         diagnostic,
         &SourceFile::new(path.display().to_string(), text),
@@ -150,12 +194,34 @@ fn located(diagnostic: Diagnostic, path: &Path, text: &str) -> CliError {
 ///
 /// An array even for a single diagnostic leaves room for the multi-diagnostic
 /// reports a later phase will produce, so consumers only ever need one parser.
+/// A diagnostic that carries further diagnostics contributes all of them.
 pub fn json_diagnostics(errors: &[CliError]) -> String {
-    let items: Vec<serde_json::Value> = errors.iter().map(CliError::to_json).collect();
+    let mut items = Vec::new();
+    for error in errors {
+        items.push(error.to_json());
+        for additional in &error.additional {
+            items.push(additional.to_json());
+        }
+    }
     serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_owned())
 }
 
-// ── Command ───────────────────────────────────────────────────────────────────
+/// The human-readable text of a command failure.
+///
+/// A diagnostic that was resolved against its file is shown with its position
+/// and the source excerpt; anything else is shown in the bare form. The first
+/// line is the same in both, so the stable contract holds. Diagnostics that
+/// were reported together follow the primary one.
+pub fn human_error(error: &CliError) -> String {
+    let mut rendered = error.rendered.clone().unwrap_or_else(|| error.to_string());
+    for additional in &error.additional {
+        rendered.push('\n');
+        rendered.push_str(&human_error(additional));
+    }
+    rendered
+}
+
+// â”€â”€ Command â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -701,7 +767,7 @@ pub fn parse_args(args: &[String]) -> CliResult<Command> {
     }
 }
 
-// ── help / version ────────────────────────────────────────────────────────────
+// â”€â”€ help / version â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 pub fn help_text() -> String {
     r#"NEXORA / NXL compiler and toolchain
@@ -782,7 +848,7 @@ pub fn version_text() -> String {
     format!("nxlc {}", env!("CARGO_PKG_VERSION"))
 }
 
-// ── Project config ────────────────────────────────────────────────────────────
+// â”€â”€ Project config â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BuildTarget {
@@ -975,7 +1041,7 @@ impl ProjectConfig {
     }
 }
 
-// ── Build / test reports ──────────────────────────────────────────────────────
+// â”€â”€ Build / test reports â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuildResult {
@@ -1128,7 +1194,7 @@ pub fn format_doctor_report(checks: &[DoctorCheck]) -> String {
         } else {
             "warn"
         };
-        s.push_str(&format!("  [{tag}] {} — {}\n", c.name, c.detail));
+        s.push_str(&format!("  [{tag}] {} â€” {}\n", c.name, c.detail));
     }
     if checks.iter().any(DoctorCheck::blocks_release) {
         s.push_str("  result: problems found that will stop normal use\n");
@@ -1138,7 +1204,7 @@ pub fn format_doctor_report(checks: &[DoctorCheck]) -> String {
     s
 }
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
+// â”€â”€ Helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 fn resolve_file(dir: &Path, file: Option<&str>, cfg: &ProjectConfig) -> PathBuf {
     if let Some(f) = file {
@@ -1156,7 +1222,7 @@ fn resolve_file(dir: &Path, file: Option<&str>, cfg: &ProjectConfig) -> PathBuf 
     }
 }
 
-// ── Project commands ──────────────────────────────────────────────────────────
+// â”€â”€ Project commands â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 /// The project templates that ship with the toolchain.
 pub const TEMPLATES: [&str; 3] = ["console", "web", "mobile"];
@@ -1662,8 +1728,39 @@ pub fn cmd_check(dir: &Path, file: Option<&str>) -> CliResult<Vec<String>> {
     let text = fs::read_to_string(&path)
         .map_err(|_| err("NXL12006", format!("cannot read '{}'", path.display())))?;
     // Project-aware: resolves imports next to the entry file when present.
-    compile_in_project(dir, &path).map_err(|d| located(d, &path, &text))?;
+    // Every diagnostic the project produced is reported, not only the first:
+    // parse errors in different files are independent.
+    let diagnostics = collect_project_diagnostics(dir, &path)?;
+    if let Some(first) = diagnostics.first().cloned() {
+        let mut error = located(first, &path, &text);
+        for diagnostic in diagnostics.into_iter().skip(1) {
+            error.additional.push(located(diagnostic, &path, &text));
+        }
+        return Err(error);
+    }
     Ok(vec![format!("ok: {}", path.display())])
+}
+
+/// Every diagnostic a project check produced, each resolved against the file
+/// it was raised in.
+fn collect_project_diagnostics(
+    dir: &Path,
+    path: &Path,
+) -> CliResult<Vec<crate::diagnostic::Diagnostic>> {
+    let module_root = ProjectConfig::load(dir)
+        .map(|config| dir.join(&config.entry))
+        .ok()
+        .and_then(|entry| entry.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| dir.join("src"));
+    let (_, diagnostics) =
+        crate::project::compile_project_collecting(path, &module_root).map_err(|diagnostic| {
+            located(
+                diagnostic,
+                path,
+                &fs::read_to_string(path).unwrap_or_default(),
+            )
+        })?;
+    Ok(diagnostics)
 }
 
 pub fn cmd_fmt(dir: &Path, file: Option<&str>) -> CliResult<String> {
@@ -1771,7 +1868,7 @@ pub fn cmd_run(dir: &Path, file: Option<&str>) -> CliResult<crate::runtime::Exec
 /// Execute a compiled project entry point, preferring the in-process VM.
 ///
 /// The VM is authoritative. When it compiles the module and the program then
-/// fails at runtime — a raised value or a fault such as division by zero — that
+/// fails at runtime â€” a raised value or a fault such as division by zero â€” that
 /// failure is returned as an error for the caller to surface. It is never
 /// hidden by silently re-running the program on another engine. The JS runtime
 /// is consulted only when the VM cannot *compile* the module at all, so `run`
@@ -1834,7 +1931,7 @@ pub fn cmd_test(dir: &Path, filter: Option<&str>) -> CliResult<TestReport> {
             Ok(_) => {
                 // A test is a real program: it is executed, not merely
                 // compiled. A file that parses, type-checks, and then throws
-                // or faults at runtime is a failing test — the pass count must
+                // or faults at runtime is a failing test â€” the pass count must
                 // never include programs that did not run to completion.
                 match execute_entry(dir, path) {
                     Ok(result) if result.success() => passed += 1,
@@ -1862,7 +1959,7 @@ pub fn cmd_test(dir: &Path, filter: Option<&str>) -> CliResult<TestReport> {
     })
 }
 
-// ── Stub / informational commands ─────────────────────────────────────────────
+// â”€â”€ Stub / informational commands â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 pub fn cmd_repl() -> CliResult<String> {
     // The session itself writes to stdout as it goes; this returns the
@@ -1877,8 +1974,8 @@ pub fn cmd_repl() -> CliResult<String> {
 ///
 /// With `inspect`, runs a stepping session instead: pause at the first
 /// breakpoint hit (or the program's first statement when no breakpoints are
-/// set), print the call stack and named locals at that pause, then — when
-/// `steps` is given — step that many statements, printing one compact line
+/// set), print the call stack and named locals at that pause, then â€” when
+/// `steps` is given â€” step that many statements, printing one compact line
 /// per stop and a final variables view.
 pub fn cmd_debug(file: &str, breakpoints: &[usize], inspect: bool, steps: Option<u64>) -> String {
     let text = match fs::read_to_string(file) {
@@ -1976,7 +2073,7 @@ pub fn cmd_lsp() -> CliResult<()> {
 ///
 /// This is the server `docs/07-nuf.md` describes: a real axum server built from
 /// `App`, exposing its routes and an OpenAPI document. It is deliberately not
-/// the development server — `dev` is that, and it live-reloads a project page.
+/// the development server â€” `dev` is that, and it live-reloads a project page.
 ///
 /// Handlers here are Rust closures, because NXL has no HTTP types yet. That gap
 /// is stated rather than papered over: there is no NXL `route` block, and none
@@ -2069,7 +2166,7 @@ fn nuf_fallback_app(dir: &Path) -> crate::nuf::App {
 
 /// Validate configuration and required environment variables before binding.
 ///
-/// Every problem is reported at once — an operator fixing one typo should
+/// Every problem is reported at once â€” an operator fixing one typo should
 /// not have to restart to discover the next. Only environment variable
 /// *names* are listed; values never reach a diagnostic or a log line,
 /// because a required secret is still a secret.
@@ -2150,7 +2247,7 @@ pub async fn cmd_serve(dir: &Path) -> CliResult<String> {
     Ok("server stopped; in-flight requests drained".to_owned())
 }
 
-// ── Package manager commands ──────────────────────────────────────────────────
+// â”€â”€ Package manager commands â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 fn pkg_manager(dir: &Path, offline: bool) -> crate::pkg::PackageManager {
     crate::pkg::PackageManager::new(dir.join(".nxl-cache")).with_offline(offline)
@@ -2673,11 +2770,11 @@ fn registry_packages(registry_dir: &Path) -> Vec<String> {
         .collect()
 }
 
-// ── NDB commands (P14) ────────────────────────────────────────────────────────
+// â”€â”€ NDB commands (P14) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 /// Carry an `NdbError` into the CLI, keeping the NDB code it already carries.
 ///
-/// The database layer prefixes its messages with `error[NDB…]:`, so the code is
+/// The database layer prefixes its messages with `error[NDBâ€¦]:`, so the code is
 /// stripped back out here rather than double-reported by `CliError`'s Display.
 fn db_err(error: crate::ndb::NdbError) -> CliError {
     // A database error can echo connection details (driver, host, port,
@@ -2853,7 +2950,7 @@ pub fn cmd_db_audit(dir: &Path) -> CliResult<String> {
     Ok(out.join("\n"))
 }
 
-// ── Generators ────────────────────────────────────────────────────────────────
+// â”€â”€ Generators â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 fn write_scaffold(
     dir: &Path,

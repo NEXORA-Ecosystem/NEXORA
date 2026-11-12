@@ -18,9 +18,48 @@ listed per phase below; they report `NXL2007` rather than being silently
 ignored. In particular, `?.`, map/set literals, tuple values/patterns, `null`,
 and `yield` are syntax-only today.
 
+Every construct the parser accepts is classified in
+[`specifications/language-conformance.md`](../specifications/language-conformance.md):
+AST form, lowering, VM, backend and status (Implemented, Partially
+implemented, Experimental, Parsed but not lowered, Unsupported, Not
+implemented), with the evidence for each row. The classification is locked by
+`compiler/tests/module_3_1_a5_tests.rs`, so the reference and the compiler
+cannot drift apart.
+
 Generic functions and generic structs are type-checked with explicit or inferred type arguments (Modules 2.2-2.7): `fn id<T>(x: T) -> T`, `struct Box<T> { value: T }`, `Box<Int> { value: 1 }`, and `id(borrow n)` bind `T` from the argument. `Option<T>` and `Optional<T>` are one canonical identity, including when nested, and a declared user type shadows a builtin container name (`struct Option<T>` is usable). Function-level `where T: Bound` constraints are validated against declared traits/interfaces and enforced at instantiation using `impl Bound for Type` blocks (`NXL2014` on violation); inline `<T: Bound>` bounds are rejected with a help pointing at `where`; constraints on type declarations are rejected. Semantics NOT yet supported: lifetime parameters, associated types, monomorphization, trait objects, and constructing an instance from the enclosing function's own type parameters (`fn pair<A, B>() -> Pair<A, B> { .. }` is rejected with NXL2014).
 
+Generic methods are supported (Module 3.1, A3). An `impl` block may declare type parameters (`impl Box<T> { fn get() -> T { .. } }`), implement a trait for a generic type (`impl Greeter for Box<T> { .. }`), implement a trait for one instantiation (`impl Greeter for Box<Int> { .. }`), or instantiate the trait itself (`impl Repository<Int> for Repo { .. }`). The type list on an `impl` head is read as instantiation arguments when its names are types the program knows (`Box<Int>`) and as type parameters otherwise (`Box<T>`); a method inherits the type parameters its own annotations mention. A method call on a generic receiver is instantiated at the receiver's type arguments, so `box.get()` on a `Box<Int>` has the result type `Int` and the method's `where` bounds are checked against `Int` (`NXL2014` when unsatisfied); a method call cannot carry type arguments of its own (`NXL2014`), and a mismatching `impl` type-parameter count is `NXL2001`. The strategy is type erasure with signature instantiation — a generic body is lowered once and checked against erased parameters, and every call site substitutes its own type arguments; the compiler does not monomorphize. See `specifications/language-specification.md` §12 for the full type model.
+
+A generic function may pass its own type parameter on to another generic
+function (Module 3.1, A5): `fn outer<T>(v: T) -> T { return inner<T>(v); }`. The
+callee is instantiated with the caller's (still erased) parameter, so the
+`where` bound of the callee has to be declared by the enclosing function as
+well (`NXL2014` names the missing bound). The inferred spelling (`inner(v)`)
+cannot carry a type parameter and is refused with `NXL2014` and a help that
+points at the explicit form.
+
 Ownership and borrowing have lexical enforcement (Modules 2.4-2.7): explicit `move`, `borrow`/`ref` (`&T`), `borrow mut`/`ref mut` (`&mut T`), `*r` reads, `*r = v` writes, `(*r).field = v` / `(*r)[i] = v` place updates, conflict detection, use-after-move prevention, and escape rejection for returns, fields, enum payloads, closures, and `async` blocks. A reference argument is accepted only where the *declared* parameter type is a reference; passing one to an unannotated generic parameter, an unresolved dynamic call, or any other untrackable slot is `NXL2017`, including for indirect/closure calls. See `specifications/language-specification.md` §6. This is not a proof of memory safety: alias analysis through aggregates/FFI, lifetime parameters, and NLL remain future work.
+
+Diagnostics (Module 3.1, A6) name the file they were raised in, with an
+exact line and column: an error inside an imported module points at that
+module, not at the entry file. The human-readable form starts with the stable
+bare line and continues with the position and the source excerpt; a
+"did you mean" suggestion carries a related location pointing at the
+declaration it means. `nxlc check --json` prints the same information as
+machine-readable JSON, with every key always present. Parse errors in
+different files are independent and are reported together. The code
+catalogue is in [`docs/26-diagnostics.md`](26-diagnostics.md).
+
+Static type checking (Module 3.1, A4) rejects an invalid program before it runs, with the same rules for every module, backend and generic instantiation:
+
+- assignment compatibility: `let x: T = v`, a later `x = v`, a field assignment (`s.f = v`, at any depth), and an element assignment (`values[0] = v`) each require the value to fit the declared type (`NXL2001`); a generic value keeps its instantiation, so `Box<Int>` and `Box<String>` are not interchangeable
+- call arguments: the argument count must match the declared parameter count (`NXL2009`) and each argument must fit its parameter type (`NXL2001`), for functions, methods, class methods, spawned methods and calls through a closure value; a generic callee is substituted first, so the argument is checked against the instantiation
+- return types: a returned value must fit the declared return type (`NXL2001`), a value-returning function must return on every path, and a method call or a call through a closure keeps the declared result type of its target
+- references: a reference argument needs a reference parameter (`NXL2017`), and a `&mut T` parameter needs a mutable borrow (`NXL2015`); a `&mut T` fits a `&T` parameter
+- the dynamic boundary: only a value whose type the compiler cannot determine (an unannotated parameter, a call through an unresolved function value, a receiver whose type is unknown, a closure without a declared result type) is gradual. A dynamic value never replaces a known type, so an invalid typed program cannot pass because an internal type was turned into a dynamic one
+- dispatch: NEXORA has no overloading; a duplicate function or method is `NXL2005`. A method call on a receiver that does not declare the method is a run-time error by design (method dispatch is dynamic), while the arguments of a declared method are checked statically
+
+See `specifications/language-specification.md` §19.5.
 
 ## Phase 1 — executable semantics (errors + strings)
 
@@ -31,7 +70,7 @@ JavaScript backend, tested in `language_frontend_tests.rs`):
 - string concatenation: `"a" + "b"` (source-level `+` on `String` operands)
 - `throw <value>` — raises any value as an exception
 - `try { } catch e { }` — bare catch binds the value
-- `try { } catch e: Int { }` — annotated catches match the runtime type name (`Int`/`Float`/`Bool`/`String`/`Void`); no match rethrows
+- `try { } catch e: Int { }` — annotated catches match the runtime type name (`Int`/`Bool`/`String`/`Void`, a bare `Array`, and nominal types); no match rethrows. `catch e: Float` is rejected with `NXL2014` because a whole-number float reports as `Int` on both backends
 - `finally { }` — runs on normal, caught, and uncaught paths
 - runtime errors (e.g. division by zero, calling an undefined function) are catchable values; uncaught failures exit non-zero as `runtime error: <value>` (NXL9001)
 - limits (NXL2007/NXL2013 with explicit messages): `return`/`break`/`continue` across a `try` boundary; a catch after a bare catch; `try`/`catch` in the Rust backend (the VM supports them)
@@ -82,6 +121,10 @@ Implemented end-to-end in `nir.rs`/`vm.rs`/`backend.rs` (JS), tested in
 - `impl` blocks add methods to any nominal type
   (`impl S { ... }`, `impl Greeter for S { ... }`); `interface`/`trait`
   satisfaction is validated (missing/arity-mismatched methods fail loudly)
+- generic methods: `impl` blocks may declare type parameters or name an
+  instantiation (`impl Box<T> { ... }`, `impl Greeter for Box<Int> { ... }`),
+  and a call on a generic receiver is instantiated at the receiver's type
+  arguments (Module 3.1, A3)
 - actors construct and call synchronously like classes (async dispatch is a
   later phase); enum/struct values accept `impl` methods too
 - struct patterns also match class/actor instances read-only
@@ -103,9 +146,10 @@ Implemented in `project.rs`/`nir.rs`/`hir.rs`, tested in
   alias; `from app.math import add` binds `add` directly
 - access: `math.add(..)` via alias, `app.math.add(..)` via full path
   (longest match wins); types, enum variants, and constructors resolve the
-  same way (`math.User { ... }` needs a from-import: object literals only
-  spell bare names, while `math.User(..)` and `math.Color.Red` work);
-  from-imported nullary variants read as values
+  same way (`math.User { ... }`, `math.User(..)`, and `math.Color.Red` all
+  resolve through module-qualified paths, and `app.math.Box<Int> { value: 1 }`
+  is a qualified generic construction); from-imported nullary variants read as
+  values
 - linking: entry keeps the root namespace; other modules own `p::Name`
   (`#` stays reserved for methods); diamonds load once in dependency
   order; cycles fail with NXL2002; missing files are tolerated (use sites
@@ -113,10 +157,18 @@ Implemented in `project.rs`/`nir.rs`/`hir.rs`, tested in
 - `nxl run`/`build`/`check` are project-aware through the entry file;
   `nxl test` files stay self-contained; `catch e: T` resolves `T`
   through imports
-- limits: no relative imports, no `module`-declaration enforcement
-  (informational), no privacy (everything public), module globals need bare
-  names, no re-exports; the standard library is exposed through
-  `std.<module>` imports (see "Standard library" below)
+- limits: no relative imports, no privacy (everything public), module
+  globals need bare names, no re-exports; the standard library is exposed
+  through `std.<module>` imports (see "Standard library" below)
+- module-name rules (Module 3.1, A2): `module <path>;` in a file must name
+  that file's module (the entry file may not declare one); the `::` and `.`
+  path spellings are the same spelling; a selected import must name a
+  declaration or enum variant the imported module actually declares;
+  ambiguous selected imports and duplicate module aliases are rejected;
+  a selected import colliding with a declaration in the importing file is
+  rejected, so shadowing cannot change a type identity silently; an
+  imported function is never treated as a type (unknown type, NXL2004); the
+  canonical type spelling is `module::Type`.
 
 ## Phase 5 - concurrency (VM threads; JS honest errors)
 
@@ -169,12 +221,14 @@ Implemented in `stdlib.rs`, resolved by `nir.rs` (`lower_builtin_call`),
 executed by `vm.rs`, and mirrored by the JavaScript backend for every module
 except the VM-only ones; tested in `language_frontend_tests.rs` (the
 `stdlib_*` tests run every function on the VM and on emitted Node.js and
-require identical output).
+require identical output) and, for the collection operations, in
+`programme_b_p11_tests.rs`, `programme_b_p12_tests.rs` and `programme_b_p13_tests.rs`.
 
-Status: `std.strings`, `std.math` and `std.crypto` are Implemented on both the
-VM and the JavaScript backend. `std.http`, `std.networking` and
-`std.concurrency` are Implemented on the VM only. The other `std` modules are
-internal Rust APIs, not NXL builtins (see the last bullet).
+Status: `std.strings`, `std.math`, `std.collections`, `std.json` and
+`std.crypto` are Implemented on both the VM and the JavaScript backend. The
+VM-only modules are `std.http`, `std.networking` and `std.concurrency`. The
+other `std` modules are internal Rust APIs, not NXL builtins (see the last
+bullet).
 
 - Names come from imports: `import std.math;` exposes `std.math.sqrt(..)`
   (also `math.sqrt(..)` once aliased), and `from std.strings import len` binds
@@ -187,6 +241,36 @@ internal Rust APIs, not NXL builtins (see the last bullet).
   `log2`, `log10`, `floor`, `ceil`, `round` (half away from zero), `trunc`,
   `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `pow_float`,
   `to_radians`, `to_degrees`, `is_nan`, `is_infinite`, `is_finite`.
+- `std.collections` (17 functions): `length(collection)`,
+  `is_empty(collection)`, `contains(list, value)`, `append(list, value)`,
+  `concat(left, right)`, `join(list, separator)`, `reverse(list)`,
+  `map(list, function)`, `filter(list, function)`, `empty_map()`,
+  `insert(map, key, value)`, `get(map, key)`, `get_or(map, key, fallback)`,
+  `contains_key(map, key)`, `remove(map, key)`, `keys(map)` and
+  `values(map)`. The array *is* the list value; there is no `std.list` module
+  and no `List<T>` type. A map is a String-keyed dictionary written
+  `{ "key": value }`; `Map<K, V>` is its static type. The operations are
+  functional: `append`, `concat`, `reverse`, `map`, `filter`, `insert` and
+  `remove` return a new collection and leave their argument unchanged.
+  `append`/`concat`/`reverse`/`filter` preserve the element type, and
+  `append`/`concat` reject a value that cannot be an element of the input
+  list (NXL2001). `contains` compares structurally. `length`/`is_empty`
+  accept a list or a map. Map values are homogeneous, map keys must be
+  strings, a missing key in `get` is a catchable error (`NXL11018`), and map
+  equality is order-independent. A non-list or non-map argument is a
+  catchable error (`NXL11012`). `filter` requires a `Bool` result; a callback
+  whose parameter or result is wrong fails as a catchable runtime error,
+  because the language has no function type to check at compile time. `map`
+  and `filter` are executed by the runtime in both backends (the Rust standard
+  library cannot call an NXL closure), and the two backends agree on both
+  results and errors.
+- `std.json` (2 functions): `parse(text)` and `stringify(value)`. JSON objects
+  map onto maps and JSON arrays onto lists, so a parsed document is an
+  ordinary value that the `std.collections` operations can read. Numbers that
+  fit in `Int` parse as `Int`; other numbers parse as `Float`. An invalid
+  document or trailing data is a catchable error (`NXL11006`). Keys are
+  strings, so documents round-trip as maps and key order is preserved on
+  parse and stringify. NaN and infinite `Float`s serialise as `null`.
 - `std.crypto` (5 functions, all `Str` -> `Str`): `sha256_hex`,
   `hex_encode`, `hex_decode`, `base64_encode`, `base64_decode`. Every
   function operates on the UTF-8 *bytes* of its input, so multi-byte
@@ -226,9 +310,85 @@ internal Rust APIs, not NXL builtins (see the last bullet).
 - Both runtimes agree exactly: `len` counts code points, `round` rounds half
   away from zero, `substring` uses character indices, and `replace` replaces
   every occurrence.
-- Not yet exposed as builtins: the other `std` modules - `json`,
-  `collections`, `env`, `process`, `fs`, `time`, `random`, `testing`, and
-  so on - are internal Rust APIs; calling one fails with NXL2002 rather
-  than resolving to a stub. The Rust target rejects all standard-library
-  calls with NXL2007; the JavaScript target rejects only the VM-only
-  modules above.
+- Not yet exposed as builtins: the other `std` modules - `env`,
+  `process`, `fs`, `time`, `random`, `testing`, and so on - are internal Rust
+  APIs; calling one fails with NXL2002 rather than resolving to a stub. The
+  Rust target rejects all standard-library calls with NXL2007; the JavaScript
+  target rejects only the VM-only modules above.
+
+## Module 3.0 type-identity limitations
+
+The following behaviours are intentional and covered by regression tests in
+`compiler/tests/module_3_0_gate2_tests.rs`.
+
+- **Nominal aliases.** `TypeAlias` declarations are transparent for type
+  checking: `type UserId = Int` accepts an `Int`, and `type Pair<T> = Box<T>`
+  expands inside explicit generic arguments. They do not create runtime types;
+  a value keeps the identity of its transparent target. Alias cycles are
+  stopped by a fixed expansion depth. Alias expansion applies in the module that
+  declares the alias and now also across module boundaries (Module 3.1, A2): an
+  alias imported from another module expands where it is written.
+- **Reserved primitive names.** A `type` declaration or alias whose final name
+  segment is `Int`, `Float`, `Bool`, `String` or `Void` is rejected with
+  `NXL3003`; a user type with a primitive name cannot be distinguished from a
+  primitive at runtime.
+- **Tuples, maps and sets.** Tuple annotations are resolvable but tuple values
+  and tuple runtime support are not implemented. `Map<K, V>` is an
+  annotation-level container with a tagged identity; there are no map/set
+  literals or runtime operations. Unsupported value construction fails closed.
+- **`Option` / `Result` are annotation-only.** They resolve, nest and
+  round-trip through diagnostics, but NXL has no option/result constructors in
+  this phase and no runtime representation for them.
+- **Catch annotations.** Supported runtime identities are `Int`, `Bool`,
+  `String`, `Void`, a bare `Array`/`List`, `Task`, `Channel`, and nominal
+  struct/enum/class types (including module-qualified names).
+  `Float` catches are rejected because the JavaScript backend cannot distinguish
+  a whole-number float from `Int`; catch numeric errors with `Int` or use a
+  bare catch. Generic, nested, array-element and reference catch annotations
+  are rejected because runtime type names cannot distinguish them. A user type
+  whose short name shadows a primitive (`Int`, `Float`, `Bool`, `String`,
+  `Void`) is rejected in catch position for the same reason.
+- **Runtime type identity.** The VM and JavaScript backends compare nominal
+  runtime type names, which are fully qualified (`app::errors::AppError`).
+  Primitive identity is preserved for `Int`, `Bool`, `String` and `Void`.
+  A whole-number `Float` reports as `Int` on both backends (JavaScript numbers
+  cannot distinguish them); `catch e: Float` is rejected because it cannot be
+  made reliable across the two backends.
+- **Intentional type erasure.** Generic parameters are erased in runtime values;
+  `Box<Int>` and `Box<String>` share the nominal `Box` runtime name. Identity
+  fingerprints are used for compile-time checking only. A fingerprint collision
+  produces the explicit `NXL3002` diagnostic instead of reusing another
+  instantiation's arguments. Two declarations whose hashed identities collide
+  also fail with `NXL3002` (never a false duplicate-declaration error).
+
+## Module 3.1 (A2) — canonical names, namespaces and module resolution
+
+Implemented in `compiler/src/{parser,hir,nir,project}.rs` with regressions in
+`compiler/tests/module_3_1_a2_tests.rs` (the Module 3.0 Gate 2 suite is unchanged
+and still passes in full).
+
+- One authoritative canonical naming model: the canonical type spelling is
+  `module::Type` (`app::math::Box`). Both `a.b` and `a::b` spellings name one
+  identity in type annotations, paths and `impl` targets, so a dotted form and a
+  `::` form cannot converge to different names.
+- Module-qualified declarations resolve consistently: `import app.math;` exposes
+  the module's functions and types under the module namespace, and
+  `app.math.add(..)` / `app::math.add(..)` are the same call. Qualified
+  constructions are supported too (`app.math.Box<Int> { value: 1 }`).
+- Imports and aliases resolve deterministically: a selected import
+  (`from app.math import Box`) names the declaration, an aliased whole import
+  (`import app.math as m`) rewrites both `m` and the full path, and a duplicate
+  module alias or an ambiguous selected import is rejected with `NXL2002`
+  instead of silently picking one.
+- Nested module paths resolve precisely: `app.core.math.add(..)` and
+  `import app.core.math;` + `math.add(..)` name the same declaration; circular
+  imports fail with `NXL2002`.
+- Cross-module types/functions/impls resolve: an imported generic alias expands,
+  a cross-module `impl` for an imported type satisfies a bound, and a bare
+  imported function name is never treated as a type.
+- No silent identity change from shadowing: a selected import that collides with
+  a declaration in the importing file is rejected with `NXL2002`, and an
+  imported function is not promoted to a nominal type (unknown type, `NXL2004`).
+- Diagnostics: unknown names carry help — an unknown module type or function use
+  points at the expected module file, a close unknown name is suggested, and a
+  cross-module unknown function reports the declaring module.

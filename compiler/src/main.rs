@@ -67,7 +67,7 @@ async fn main() -> ExitCode {
     let command = match parse_args(&args) {
         Ok(cmd) => cmd,
         Err(e) => {
-            eprintln!("{e}");
+            eprintln!("{}", cli::human_error(&e));
             return ExitCode::from(2);
         }
     };
@@ -96,7 +96,7 @@ async fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{e}");
+                    eprintln!("{}", cli::human_error(&e));
                     ExitCode::FAILURE
                 }
             }
@@ -105,7 +105,7 @@ async fn main() -> ExitCode {
         Command::Dev => match cli::cmd_dev(&cwd, dev_config).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -123,7 +123,7 @@ async fn main() -> ExitCode {
                 }
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -134,7 +134,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -157,7 +157,7 @@ async fn main() -> ExitCode {
                     // stderr: a pipeline can parse either stream alone.
                     eprintln!("{}", cli::json_diagnostics(&[e]));
                 } else {
-                    eprintln!("{e}");
+                    eprintln!("{}", cli::human_error(&e));
                 }
                 ExitCode::FAILURE
             }
@@ -180,7 +180,7 @@ async fn main() -> ExitCode {
                     if json {
                         eprintln!("{}", cli::json_diagnostics(&[error]));
                     } else {
-                        eprintln!("{error}");
+                        eprintln!("{}", cli::human_error(&error));
                     }
                     return ExitCode::FAILURE;
                 }
@@ -190,7 +190,7 @@ async fn main() -> ExitCode {
                         if json {
                             eprintln!("{}", cli::json_diagnostics(&[error]));
                         } else {
-                            eprintln!("{error}");
+                            eprintln!("{}", cli::human_error(&error));
                         }
                         return ExitCode::FAILURE;
                     }
@@ -213,7 +213,7 @@ async fn main() -> ExitCode {
                                 })
                             );
                         } else {
-                            println!("build ({profile}, android) → {path}");
+                            println!("build ({profile}, android) â†’ {path}");
                         }
                         ExitCode::SUCCESS
                     }
@@ -221,7 +221,7 @@ async fn main() -> ExitCode {
                         if json {
                             eprintln!("{}", cli::json_diagnostics(&[error]));
                         } else {
-                            eprintln!("{error}");
+                            eprintln!("{}", cli::human_error(&error));
                         }
                         ExitCode::FAILURE
                     }
@@ -243,7 +243,7 @@ async fn main() -> ExitCode {
                                 })
                             );
                         } else {
-                            println!("build ({}) → {path}", result.profile);
+                            println!("build ({}) â†’ {path}", result.profile);
                         }
                         ExitCode::SUCCESS
                     }
@@ -251,7 +251,7 @@ async fn main() -> ExitCode {
                         if json {
                             eprintln!("{}", cli::json_diagnostics(&[e]));
                         } else {
-                            eprintln!("{e}");
+                            eprintln!("{}", cli::human_error(&e));
                         }
                         ExitCode::FAILURE
                     }
@@ -274,10 +274,10 @@ async fn main() -> ExitCode {
             Err(e) => {
                 if json {
                     // check exists to report diagnostics, so they are its
-                    // primary output and go to stdout — success or failure.
+                    // primary output and go to stdout â€” success or failure.
                     println!("{}", cli::json_diagnostics(&[e]));
                 } else {
-                    eprintln!("{e}");
+                    eprintln!("{}", cli::human_error(&e));
                 }
                 ExitCode::FAILURE
             }
@@ -289,7 +289,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -302,7 +302,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -313,7 +313,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -331,7 +331,7 @@ async fn main() -> ExitCode {
                 }
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -343,7 +343,7 @@ async fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{e}");
+                    eprintln!("{}", cli::human_error(&e));
                     ExitCode::FAILURE
                 }
             }
@@ -378,7 +378,7 @@ async fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{e}");
+                    eprintln!("{}", cli::human_error(&e));
                     ExitCode::FAILURE
                 }
             }
@@ -390,7 +390,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -401,7 +401,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -412,7 +412,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -423,7 +423,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -435,7 +435,7 @@ async fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{e}");
+                    eprintln!("{}", cli::human_error(&e));
                     ExitCode::FAILURE
                 }
             }
@@ -448,7 +448,7 @@ async fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{e}");
+                    eprintln!("{}", cli::human_error(&e));
                     ExitCode::FAILURE
                 }
             }
@@ -461,7 +461,7 @@ async fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{e}");
+                    eprintln!("{}", cli::human_error(&e));
                     ExitCode::FAILURE
                 }
             }
@@ -473,7 +473,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -485,7 +485,7 @@ async fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{e}");
+                    eprintln!("{}", cli::human_error(&e));
                     ExitCode::FAILURE
                 }
             },
@@ -496,7 +496,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -506,7 +506,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -518,7 +518,7 @@ async fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{e}");
+                    eprintln!("{}", cli::human_error(&e));
                     ExitCode::FAILURE
                 }
             },
@@ -531,7 +531,7 @@ async fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{e}");
+                    eprintln!("{}", cli::human_error(&e));
                     ExitCode::FAILURE
                 }
             },
@@ -542,7 +542,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -552,7 +552,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -562,7 +562,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -572,7 +572,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -582,7 +582,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -592,7 +592,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -602,7 +602,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -622,7 +622,7 @@ async fn main() -> ExitCode {
         Command::Lsp => match cmd_lsp() {
             Ok(_) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -638,7 +638,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
@@ -649,7 +649,7 @@ async fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", cli::human_error(&e));
                 ExitCode::FAILURE
             }
         },
