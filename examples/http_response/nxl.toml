@@ -1,0 +1,6 @@
+[package]
+name = "http-response"
+version = "0.1.0"
+description = "An NXL-authored JSON response with a status code and a header (Programme B, P1.4)"
+entry = "src/main.nxl"
+target = "js"

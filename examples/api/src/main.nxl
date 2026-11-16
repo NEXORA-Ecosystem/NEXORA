@@ -1,0 +1,6 @@
+/// A placeholder entry so `nexora run` has something to do: this project is
+/// served as an HTTP API, not run. Use `nexora serve`, then curl the routes
+/// in ../README.md.
+fn main() {
+    print("This project is an HTTP API. Run `nexora serve` and curl /learners.");
+}

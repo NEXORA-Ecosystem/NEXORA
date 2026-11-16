@@ -1,0 +1,10 @@
+[package]
+name = "database"
+version = "0.1.0"
+description = "An NXL program backed by SQLite through the NDB layer (Programme B, P1.5)"
+entry = "src/main.nxl"
+target = "js"
+
+[database]
+driver = "sqlite"
+path = "database/learners.sqlite"

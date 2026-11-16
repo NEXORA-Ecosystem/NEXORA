@@ -11762,7 +11762,7 @@ impl std::fmt::Display for Module {
 /// (`std::math::sqrt`, ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦) carry their arity in the `stdlib` spec table.
 fn builtin_arity(name: &str) -> Option<Option<usize>> {
     match name {
-        "print" => Some(None),
+        "print" | "std::db::query" | "std::db::execute" => Some(None),
         "escape_html" | "strip_tags" => Some(Some(1)),
         _ => crate::stdlib::builtin(name).map(|spec| Some(spec.arity())),
     }

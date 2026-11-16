@@ -134,7 +134,7 @@ Inside one file the parser still stops at the first syntax error.
 | Range | Meaning |
 | --- | --- |
 | `NXL10001`–`NXL10003` | Concurrency: a task that failed, a channel that is closed, a timeout. |
-| `NXL11001`–`NXL11018` | The standard library and the C ABI: an unknown builtin, a wrong argument, an unsupported signature, a JSON parse failure (`NXL11006`), or a map lookup for an absent key (`NXL11018`). |
+| `NXL11001`–`NXL11019` | The standard library and the C ABI: an unknown builtin, a wrong argument, an unsupported signature, a JSON parse failure (`NXL11006`), a map lookup for an absent key (`NXL11018`), or a database/driver failure (`NXL11019`). |
 | `NXL12002`–`NXL12025` | The CLI and the project layout: a missing manifest, an unreadable file, an unknown build target. |
 | `NXL13001`–`NXL13012` | The package manager: a missing package, a lockfile mismatch, a publish refusal. |
 

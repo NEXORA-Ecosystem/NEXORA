@@ -1,0 +1,31 @@
+import std.collections;
+import std.json;
+import std.nuf;
+
+/// P1.4 demonstration — an NXL-authored JSON API response with a status code
+/// and a custom header.
+///
+/// Run it with `nxl run examples/http_response/src/main.nxl`.
+fn main() {
+    // A client posts learner data to /learners; the handler reads it and
+    // answers with a JSON API response.
+    let posted = "{\"name\":\"ada\"}";
+    let with_body = std.nuf.with_body(std.nuf.request("POST", "/learners"), posted);
+    let request = std.nuf.with_query(with_body, "include", "scores");
+    print(std.nuf.query(request, "include"));
+
+    let payload = std.nuf.json_body(request);
+    let raw_response = std.nuf.json_response(201, payload);
+    let response = std.nuf.with_header(raw_response, "X-Powered-By", "nexora");
+    print(collections.get(response, "status"));
+    print(collections.get(response, "body"));
+    print(std.nuf.header(response, "content-type"));
+    print(std.nuf.header(response, "X-POWERED-BY"));
+
+    try {
+        std.nuf.header(response, "location");
+        print("no error");
+    } catch error {
+        print("caught");
+    }
+}

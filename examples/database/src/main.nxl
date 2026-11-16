@@ -1,0 +1,23 @@
+import std.collections;
+import std.db;
+
+/// P1.5 demonstration — an NXL program backed by SQLite through the NDB
+/// layer. Rows are maps keyed by column name.
+///
+/// Run it with `nxl run examples/database/src/main.nxl` from
+/// `examples/database`.
+fn main() {
+    let handle = std.db.open(".");
+    std.db.script(handle, "CREATE TABLE IF NOT EXISTS learners (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score INTEGER NOT NULL);");
+    std.db.execute(handle, "DELETE FROM learners;");
+    std.db.execute(handle, "INSERT INTO learners (name, score) VALUES (?, ?);", "ada", 41);
+    std.db.execute(handle, "INSERT INTO learners (name, score) VALUES (?, ?);", "grace", 67);
+
+    let rows = std.db.query(handle, "SELECT name, score FROM learners ORDER BY id;");
+    for row in rows {
+        print(row);
+    }
+    print(collections.length(rows));
+
+    std.db.close(handle);
+}

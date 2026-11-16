@@ -113,21 +113,79 @@ if method == "POST" && has_error == "false" {
 The page is redrawn with what was submitted, and `error` carries the message.
 Nothing is stored: there is no session handling and no database behind this.
 
+## Handler routes
+
+A route may point at an NXL program as a handler instead of a template.
+The handler is an ordinary program that declares a `handler(request)`
+function; it is compiled once per process and executed once per request.
+
+```toml
+[[route]]
+method = "GET"
+path = "/api/learners"
+handler = "handlers/list.nxl"
+```
+
+```nxl
+import std.collections;
+import std.db;
+import std.nuf;
+
+fn handler(request) {
+    let handle = std.db.open(".");
+    let rows = std.db.query(handle, "SELECT name, score FROM learners;");
+    std.db.close(handle);
+    return std.nuf.json_response(200, { "learners": rows });
+}
+```
+
+The handler receives the request as an ordinary map — the same shape
+`std::nuf::request` builds:
+
+`{ method, path, query: {name: value}, headers: {name: value}, cookies: {name: value}, body: String }`
+
+`method` and `path` are strings. `query`, `headers` and `cookies` are maps
+(header names are lower-cased; cookies and query values are
+percent-decoded). `body` is the raw request body as a string — parse it
+yourself, e.g. with `std.nuf.json_body(request)` for JSON bodies or split
+on `&` for form-encoded bodies.
+
+The handler returns the response as an ordinary map. Three keys are
+recognized — `status` (an `Int` in `100..=599`, default `200`), `body` (a
+`String`, default `""`) and `headers` (a map of `String` to `String`) —
+and any other key is an error. Build the response map with
+`std.nuf.json_response`, `std.nuf.response`, `std.nuf.redirect`,
+`std.nuf.error_response` and `std.nuf.with_header`.
+
+An exception inside a handler and a malformed response both produce a
+bare `500 Internal Server Error` with details printed to stderr — the
+handler's error text is never handed to the client. Handler routes take no
+`validate`: an NXL handler validates its own input, by reading the body
+and returning the status code and error body of its choosing. Path
+parameters (`:name`), query parameters, headers, cookies and the body are
+all available to the handler; `/openapi.json` lists handler routes with a
+`NXL handler <file>` description.
+
+A missing handler file, a handler that fails to compile, or a handler
+without a `handler(request)` function produce the same bare 500 at
+request time — `nxl serve` starts fine and reports the cause in the
+server's stderr on the first request.
+
 ## What this is not
 
-NXL has no HTTP types, so a page is a template, not a handler. It cannot choose
-a status code, set a header, or call another route. Adding any of those needs
-request and response types in the language first.
+A page route is still a template: it cannot choose a status code or set a
+header by itself. Handler routes are the counterpart: they receive the
+request as data, run NXL code, and return the response as data.
 
-Every response — a page, the 404, `/openapi.json` — leaves through the same
-middleware and carries `x-content-type-options: nosniff`,
+Every response — a page, a handler's answer, the 404, `/openapi.json` —
+leaves through the same middleware and carries `x-content-type-options: nosniff`,
 `referrer-policy: strict-origin-when-cross-origin` and `x-frame-options: DENY`.
-That is the set the serving architecture permits today; per-route headers need
-the request and response types the language does not have yet.
+A handler can add headers of its own with `std.nuf.with_header`; the
+middleware's headers are not removable from NXL, by design.
 
 Pages render by printing: every printed piece becomes its own line, exactly as
 a plain `.nxl` program does. The newlines are harmless in HTML but mean byte
 comparisons against a page need to account for them.
 
-NXL arrays cannot be appended to yet — `+`, `push` and `len` are all absent —
-so a page that would collect results prints them as it finds them instead.
+NXL arrays support `std.collections.append`/`concat`, so a page that
+collects results appends them as it goes.

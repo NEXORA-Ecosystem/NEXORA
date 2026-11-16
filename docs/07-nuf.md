@@ -36,6 +36,6 @@ CSRF: `nuf::csrf_token(sessions, token)` returns (and lazily creates) the per-se
 
 OpenAPI: routes registered through `App::get`/`App::post` are captured as operations. `App::describe(method, path, summary, protected)` annotates them. `App::openapi(title, version)` returns a 3.0.3 `serde_json::Value` and `App::openapi_json(...)` a string; `nxl serve` exposes it at `/openapi.json`.
 
-WebSockets: `/ws/echo` and the `ws_broadcast_handler` route. NXL-native `route` blocks compiling to these are NOT IMPLEMENTED.
+WebSockets: `/ws/echo` and the `ws_broadcast_handler` route. An NXL-native `route` block compiling to them is NOT IMPLEMENTED; an NXL file registered as an HTTP handler through the manifest's `handler` key is (see 20-web-applications.md).
 
 Persistent sessions (database-backed) are NOT IMPLEMENTED — sessions live in memory for the process lifetime.

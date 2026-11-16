@@ -19,6 +19,8 @@
 /// | http          | IMPLEMENTED   |
 /// | crypto        | IMPLEMENTED   |
 /// | networking    | IMPLEMENTED   |
+/// | nuf           | IMPLEMENTED   |
+/// | db            | IMPLEMENTED   |
 /// | concurrency   | IMPLEMENTED   |
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1982,6 +1984,356 @@ pub mod http {
     }
 }
 
+/// Request and response values for the NUF web framework.
+///
+/// Both are plain maps, so they compose with the `std.collections`
+/// operations and with a dynamic member read. A request map is
+/// `{ method, path, query, headers, cookies, body }`; a response map is
+/// `{ status, body, headers }`, the same shape `std::http` produces, so a
+/// response an NXL program builds can flow back through the HTTP layer or
+/// through `std::http::header`. Nothing in this module performs network
+/// I/O, so it runs on both backends.
+pub mod nuf {
+    use super::{json, NxlValue, StdResult, StdlibError};
+
+    fn argument_error(message: &str) -> StdlibError {
+        StdlibError::new("NXL11011", message.to_owned())
+    }
+
+    fn not_found(message: String) -> StdlibError {
+        StdlibError::new("NXL11012", message)
+    }
+
+    fn clone_map(value: &NxlValue, what: &str) -> StdResult<Vec<(String, NxlValue)>> {
+        match value {
+            NxlValue::Map(pairs) => Ok(pairs.clone()),
+            _ => Err(argument_error(&format!("expected a {what} map"))),
+        }
+    }
+
+    fn map_field(value: &NxlValue, name: &str) -> StdResult<Vec<(String, NxlValue)>> {
+        let pairs = clone_map(value, "request or response")?;
+        let Some((_, NxlValue::Map(submap))) = pairs.iter().find(|(k, _)| k == name) else {
+            return Err(argument_error(&format!("expected a '{name}' map field")));
+        };
+        Ok(submap.clone())
+    }
+
+    fn replace_field(
+        pairs: Vec<(String, NxlValue)>,
+        name: &str,
+        replacement: NxlValue,
+    ) -> Vec<(String, NxlValue)> {
+        let mut out = pairs;
+        match out.iter_mut().find(|(k, _)| k == name) {
+            Some(slot) => slot.1 = replacement,
+            None => out.push((name.to_owned(), replacement)),
+        }
+        out
+    }
+
+    fn string_lookup(pairs: &[(String, NxlValue)], name: &str) -> Option<String> {
+        pairs
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .and_then(|(_, value)| match value {
+                NxlValue::Str(text) => Some(text.clone()),
+                _ => None,
+            })
+    }
+
+    fn replace_key(
+        pairs: &[(String, NxlValue)],
+        key: &str,
+        value: NxlValue,
+    ) -> Vec<(String, NxlValue)> {
+        let mut out = pairs.to_vec();
+        match out.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(key)) {
+            Some(slot) => slot.1 = value,
+            None => out.push((key.to_owned(), value)),
+        }
+        out
+    }
+
+    /// A fresh request map. Values are added with the `with_*` functions.
+    pub fn request(method: &str, path: &str) -> NxlValue {
+        NxlValue::Map(vec![
+            ("method".to_owned(), NxlValue::Str(method.to_owned())),
+            ("path".to_owned(), NxlValue::Str(path.to_owned())),
+            ("query".to_owned(), NxlValue::Map(Vec::new())),
+            ("headers".to_owned(), NxlValue::Map(Vec::new())),
+            ("cookies".to_owned(), NxlValue::Map(Vec::new())),
+            ("body".to_owned(), NxlValue::Str(String::new())),
+        ])
+    }
+
+    fn with_submap_value(
+        value: &NxlValue,
+        submap: &str,
+        key: &str,
+        entry: NxlValue,
+    ) -> StdResult<NxlValue> {
+        let pairs = clone_map(value, "request or response")?;
+        let submap_pairs = map_field(value, submap)?;
+        let replaced = replace_key(&submap_pairs, key, entry);
+        Ok(NxlValue::Map(replace_field(
+            pairs,
+            submap,
+            NxlValue::Map(replaced),
+        )))
+    }
+
+    /// A request with a query parameter set.
+    pub fn with_query(request: &NxlValue, name: &str, value: &str) -> StdResult<NxlValue> {
+        with_submap_value(request, "query", name, NxlValue::Str(value.to_owned()))
+    }
+
+    /// A request or response with a header set. Headers replace
+    /// case-insensitively, matching HTTP.
+    pub fn with_header(value: &NxlValue, name: &str, header_value: &str) -> StdResult<NxlValue> {
+        with_submap_value(
+            value,
+            "headers",
+            name,
+            NxlValue::Str(header_value.to_owned()),
+        )
+    }
+
+    /// A request with a cookie set.
+    pub fn with_cookie(request: &NxlValue, name: &str, value: &str) -> StdResult<NxlValue> {
+        with_submap_value(request, "cookies", name, NxlValue::Str(value.to_owned()))
+    }
+
+    /// A request with a body set.
+    pub fn with_body(request: &NxlValue, body: &str) -> StdResult<NxlValue> {
+        let pairs = clone_map(request, "request")?;
+        Ok(NxlValue::Map(replace_field(
+            pairs,
+            "body",
+            NxlValue::Str(body.to_owned()),
+        )))
+    }
+
+    fn base_response(status: i64, body: String, headers: Vec<(String, NxlValue)>) -> NxlValue {
+        NxlValue::Map(vec![
+            ("status".to_owned(), NxlValue::Int(status)),
+            ("body".to_owned(), NxlValue::Str(body)),
+            ("headers".to_owned(), NxlValue::Map(headers)),
+        ])
+    }
+
+    /// A text/plain response with the given status.
+    pub fn response(status: i64, body: &str) -> NxlValue {
+        base_response(
+            status,
+            body.to_owned(),
+            vec![(
+                "Content-Type".to_owned(),
+                NxlValue::Str("text/plain; charset=utf-8".to_owned()),
+            )],
+        )
+    }
+
+    /// A JSON response with the given status; the value is serialized
+    /// compactly with `Content-Type: application/json; charset=utf-8`.
+    pub fn json_response(status: i64, value: &NxlValue) -> NxlValue {
+        base_response(
+            status,
+            json::stringify(value),
+            vec![(
+                "Content-Type".to_owned(),
+                NxlValue::Str("application/json; charset=utf-8".to_owned()),
+            )],
+        )
+    }
+
+    /// A JSON error response with the given status.
+    pub fn error_response(status: i64, message: &str) -> NxlValue {
+        let body = NxlValue::Map(vec![(
+            "error".to_owned(),
+            NxlValue::Str(message.to_owned()),
+        )]);
+        json_response(status, &body)
+    }
+
+    /// A 302 redirect with a Location header.
+    pub fn redirect(path: &str) -> NxlValue {
+        base_response(
+            302,
+            String::new(),
+            vec![
+                (
+                    "Content-Type".to_owned(),
+                    NxlValue::Str("text/plain; charset=utf-8".to_owned()),
+                ),
+                ("Location".to_owned(), NxlValue::Str(path.to_owned())),
+            ],
+        )
+    }
+
+    /// The header `name`, case-insensitively, from a request or a response.
+    pub fn header(value: &NxlValue, name: &str) -> StdResult<String> {
+        let headers = map_field(value, "headers")?;
+        string_lookup(&headers, name)
+            .ok_or_else(|| not_found(format!("header '{name}' not present")))
+    }
+
+    /// The query parameter `name`, case-insensitively.
+    pub fn query(request: &NxlValue, name: &str) -> StdResult<String> {
+        let query = map_field(request, "query")?;
+        string_lookup(&query, name)
+            .ok_or_else(|| not_found(format!("query parameter '{name}' not present")))
+    }
+
+    /// The cookie `name`, case-insensitively.
+    pub fn cookie(request: &NxlValue, name: &str) -> StdResult<String> {
+        let cookies = map_field(request, "cookies")?;
+        string_lookup(&cookies, name)
+            .ok_or_else(|| not_found(format!("cookie '{name}' not present")))
+    }
+
+    /// The request body parsed as JSON.
+    pub fn json_body(request: &NxlValue) -> StdResult<NxlValue> {
+        let pairs = clone_map(request, "request")?;
+        let Some((_, NxlValue::Str(body))) = pairs.iter().find(|(k, _)| k == "body") else {
+            return Err(argument_error("expected a 'body' String field"));
+        };
+        json::parse(body)
+    }
+}
+
+/// Database access through the NUF framework's NDB layer.
+///
+/// An NXL program opens the database its project is configured for in
+/// `nxl.toml` (`[database] driver = "sqlite" | "postgres" | "mysql" |
+/// "mariadb"`) with [`open`], which returns an integer handle; the handle
+/// is passed to every other function. Rows come back as ordinary maps
+/// keyed by column name, so they compose with the `std.collections`
+/// operations. Cell values are text: SQL `NULL` is the string `"NULL"`
+/// (matching NDB's own row representation) and integers arrive as decimal
+/// strings — `std::strings::parse_int` and `std::strings::parse_float`
+/// convert them. SQL parameters are ordinary NXL values passed inline,
+/// like `print`'s arguments: `query(handle, sql, 1, "two", 3.5)`. `Int`
+/// and `Float` bind as numbers, `Str` binds as text, `Bool` binds as
+/// `1`/`0`, and `null`/unit binds as SQL `NULL`. An inline parameter list
+/// cannot be a homogeneous array literal, so parameters are variadic
+/// rather than a list.
+///
+/// Nothing is implicit: [`open`] must be called before any other function
+/// in this module, and [`close`] releases the handle. Everything in this
+/// module is blocking database I/O, so it is **VM-only**; the JavaScript
+/// backend rejects these calls at compile time (NXL2007).
+pub mod db {
+    use super::{NxlValue, StdResult, StdlibError};
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, OnceLock};
+
+    /// Process-wide registry of open database handles.
+    ///
+    /// NXL values cannot carry a driver connection, so the registry owns
+    /// the connections instead and NXL programs hold integer handles.
+    static DB_HANDLES: OnceLock<Mutex<BTreeMap<i64, crate::ndb::Database>>> = OnceLock::new();
+
+    fn handles() -> &'static Mutex<BTreeMap<i64, crate::ndb::Database>> {
+        DB_HANDLES.get_or_init(|| Mutex::new(BTreeMap::new()))
+    }
+
+    fn lock_handles(
+    ) -> StdResult<std::sync::MutexGuard<'static, BTreeMap<i64, crate::ndb::Database>>> {
+        handles()
+            .lock()
+            .map_err(|_| StdlibError::new("NXL11019", "database registry lock poisoned".to_owned()))
+    }
+
+    fn db_error(message: impl std::fmt::Display) -> StdlibError {
+        StdlibError::new("NXL11019", format!("database error: {message}"))
+    }
+
+    fn handle_error(handle: i64) -> StdlibError {
+        StdlibError::new("NXL11019", format!("unknown database handle {handle}"))
+    }
+
+    fn next_handle(map: &BTreeMap<i64, crate::ndb::Database>) -> i64 {
+        map.keys().next_back().copied().unwrap_or(0) + 1
+    }
+
+    fn param_values(params: &[NxlValue]) -> StdResult<Vec<crate::ndb::Value>> {
+        params
+            .iter()
+            .map(|item| match item {
+                NxlValue::Null => Ok(crate::ndb::Value::Null),
+                NxlValue::Int(n) => Ok(crate::ndb::Value::Int(*n)),
+                NxlValue::Float(n) => Ok(crate::ndb::Value::Float(*n)),
+                NxlValue::Str(text) => Ok(crate::ndb::Value::Text(text.clone())),
+                NxlValue::Bool(b) => Ok(crate::ndb::Value::Int(i64::from(*b))),
+                other => Err(StdlibError::new(
+                    "NXL11011",
+                    format!("unsupported SQL parameter value: {other}"),
+                )),
+            })
+            .collect()
+    }
+
+    fn rows_into_list(rows: Vec<BTreeMap<String, String>>) -> NxlValue {
+        NxlValue::List(
+            rows.into_iter()
+                .map(|row| {
+                    NxlValue::Map(
+                        row.into_iter()
+                            .map(|(key, value)| (key, NxlValue::Str(value)))
+                            .collect(),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// Open the database configured by the `[database]` section of
+    /// `dir/nxl.toml` (the NUF project directory). Returns the handle.
+    pub fn open(dir: &str) -> StdResult<i64> {
+        let database = crate::ndb::Database::open(std::path::Path::new(dir)).map_err(db_error)?;
+        let mut map = lock_handles()?;
+        let id = next_handle(&map);
+        map.insert(id, database);
+        Ok(id)
+    }
+
+    /// Run a parameterized query and return the rows as a list of maps.
+    /// The parameters are passed inline, like `print`'s arguments:
+    /// `query(handle, sql, 1, "two", 3.5)`.
+    pub fn query(handle: i64, sql: &str, params: &[NxlValue]) -> StdResult<NxlValue> {
+        let values = param_values(params)?;
+        let mut map = lock_handles()?;
+        let database = map.get_mut(&handle).ok_or_else(|| handle_error(handle))?;
+        let rows = database.query_rows(sql, &values).map_err(db_error)?;
+        Ok(rows_into_list(rows))
+    }
+
+    /// Run a parameterized statement and return the number of affected rows.
+    /// Parameters are inline, like `query`'s.
+    pub fn execute(handle: i64, sql: &str, params: &[NxlValue]) -> StdResult<i64> {
+        let values = param_values(params)?;
+        let mut map = lock_handles()?;
+        let database = map.get_mut(&handle).ok_or_else(|| handle_error(handle))?;
+        Ok(database.exec(sql, &values).map_err(db_error)? as i64)
+    }
+
+    /// Run a multi-statement script (DDL). Statements execute in order; the
+    /// run reports one on success and ignores partial counts because drivers
+    /// do not agree on them.
+    pub fn script(handle: i64, sql: &str) -> StdResult<()> {
+        let mut map = lock_handles()?;
+        let database = map.get_mut(&handle).ok_or_else(|| handle_error(handle))?;
+        database.exec_multi(sql).map_err(db_error)
+    }
+
+    /// Close and forget the handle. Returns whether the handle was open.
+    pub fn close(handle: i64) -> StdResult<bool> {
+        let mut map = lock_handles()?;
+        Ok(map.remove(&handle).is_some())
+    }
+}
+
 /// DNS resolution and TCP reachability checks.
 ///
 /// Both functions are blocking and VM-only: the JavaScript backend has no
@@ -2109,6 +2461,12 @@ pub enum StdlibModule {
     /// Cooperative concurrency helpers (`sleep`); VM-only because a blocking
     /// sleep has no synchronous JavaScript equivalent.
     Concurrency,
+    /// Request and response values for the NUF web framework; pure map
+    /// transforms with no I/O, so they run on both backends.
+    Nuf,
+    /// Database access against the project's configured driver; VM-only
+    /// because it is blocking I/O against a real database engine.
+    Db,
 }
 
 impl StdlibModule {
@@ -2131,6 +2489,8 @@ impl StdlibModule {
             "std::crypto" | "crypto" => Some(Self::Crypto),
             "std::networking" | "networking" => Some(Self::Networking),
             "std::concurrency" | "concurrency" => Some(Self::Concurrency),
+            "std::nuf" | "nuf" => Some(Self::Nuf),
+            "std::db" | "db" => Some(Self::Db),
             _ => None,
         }
     }
@@ -2161,6 +2521,8 @@ impl StdlibModule {
             Self::Crypto => "std::crypto",
             Self::Networking => "std::networking",
             Self::Concurrency => "std::concurrency",
+            Self::Nuf => "std::nuf",
+            Self::Db => "std::db",
         }
     }
 }
@@ -2184,6 +2546,8 @@ pub fn all_modules() -> Vec<StdlibModule> {
         StdlibModule::Crypto,
         StdlibModule::Networking,
         StdlibModule::Concurrency,
+        StdlibModule::Nuf,
+        StdlibModule::Db,
     ]
 }
 
@@ -2573,6 +2937,105 @@ static STDLIB_BUILTINS: &[BuiltinSpec] = &[
         params: &[V],
         ret: S,
     },
+    // std::nuf — request and response values for the NUF web framework.
+    // Pure map transforms: constructors build the maps, readers read them.
+    BuiltinSpec {
+        name: "std::nuf::request",
+        params: &[S, S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::nuf::with_query",
+        params: &[V, S, S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::nuf::with_header",
+        params: &[V, S, S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::nuf::with_cookie",
+        params: &[V, S, S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::nuf::with_body",
+        params: &[V, S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::nuf::response",
+        params: &[I, S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::nuf::json_response",
+        params: &[I, V],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::nuf::error_response",
+        params: &[I, S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::nuf::redirect",
+        params: &[S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::nuf::header",
+        params: &[V, S],
+        ret: S,
+    },
+    BuiltinSpec {
+        name: "std::nuf::query",
+        params: &[V, S],
+        ret: S,
+    },
+    BuiltinSpec {
+        name: "std::nuf::cookie",
+        params: &[V, S],
+        ret: S,
+    },
+    BuiltinSpec {
+        name: "std::nuf::json_body",
+        params: &[V],
+        ret: V,
+    },
+    // std::db — blocking database access against the project's configured
+    // driver. VM-only: the JavaScript backend rejects these at compile time.
+    BuiltinSpec {
+        name: "std::db::open",
+        params: &[S],
+        ret: I,
+    },
+    BuiltinSpec {
+        name: "std::db::query",
+        params: &[I, S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::db::execute",
+        params: &[I, S],
+        ret: I,
+    },
+    BuiltinSpec {
+        name: "std::db::script",
+        params: &[I, S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::db::close",
+        params: &[I],
+        ret: B,
+    },
+    BuiltinSpec {
+        name: "std::db::sql_null",
+        params: &[],
+        ret: V,
+    },
     // std::http — blocking HTTP/1.1; responses are Maps (VM-only).
     BuiltinSpec {
         name: "std::http::get",
@@ -2621,6 +3084,7 @@ pub fn is_vm_only_builtin(name: &str) -> bool {
     name.starts_with("std::http::")
         || name.starts_with("std::networking::")
         || name.starts_with("std::concurrency::")
+        || name.starts_with("std::db::")
 }
 
 /// The canonical `std::<module>` prefix for a module name, accepting both the
@@ -2673,7 +3137,18 @@ pub fn call_builtin(name: &str, args: &[NxlValue]) -> StdResult<NxlValue> {
             format!("unknown standard-library function '{name}'"),
         )
     })?;
-    if args.len() != spec.params.len() {
+    if matches!(name, "std::db::query" | "std::db::execute") {
+        if args.len() < spec.params.len() {
+            return Err(StdlibError::new(
+                "NXL11010",
+                format!(
+                    "'{name}' expects at least {} argument(s), got {}",
+                    spec.params.len(),
+                    args.len()
+                ),
+            ));
+        }
+    } else if args.len() != spec.params.len() {
         return Err(StdlibError::new(
             "NXL11010",
             format!(
@@ -2819,6 +3294,41 @@ pub fn call_builtin(name: &str, args: &[NxlValue]) -> StdResult<NxlValue> {
 
         "std::json::parse" => json::parse(as_str(&args[0])?),
         "std::json::stringify" => Ok(NxlValue::Str(json::stringify(&args[0]))),
+        "std::nuf::request" => Ok(nuf::request(as_str(&args[0])?, as_str(&args[1])?)),
+        "std::nuf::with_query" => nuf::with_query(&args[0], as_str(&args[1])?, as_str(&args[2])?),
+        "std::nuf::with_header" => nuf::with_header(&args[0], as_str(&args[1])?, as_str(&args[2])?),
+        "std::nuf::with_cookie" => nuf::with_cookie(&args[0], as_str(&args[1])?, as_str(&args[2])?),
+        "std::nuf::with_body" => nuf::with_body(&args[0], as_str(&args[1])?),
+        "std::nuf::response" => {
+            let status = as_int(&args[0])?;
+            Ok(nuf::response(status, as_str(&args[1])?))
+        }
+        "std::nuf::json_response" => {
+            let status = as_int(&args[0])?;
+            Ok(nuf::json_response(status, &args[1]))
+        }
+        "std::nuf::error_response" => {
+            let status = as_int(&args[0])?;
+            Ok(nuf::error_response(status, as_str(&args[1])?))
+        }
+        "std::nuf::redirect" => Ok(nuf::redirect(as_str(&args[0])?)),
+        "std::nuf::header" => nuf::header(&args[0], as_str(&args[1])?).map(NxlValue::Str),
+        "std::nuf::query" => nuf::query(&args[0], as_str(&args[1])?).map(NxlValue::Str),
+        "std::nuf::cookie" => nuf::cookie(&args[0], as_str(&args[1])?).map(NxlValue::Str),
+        "std::nuf::json_body" => nuf::json_body(&args[0]),
+        "std::db::open" => Ok(NxlValue::Int(db::open(as_str(&args[0])?)?)),
+        "std::db::query" => db::query(as_int(&args[0])?, as_str(&args[1])?, &args[2..]),
+        "std::db::execute" => Ok(NxlValue::Int(db::execute(
+            as_int(&args[0])?,
+            as_str(&args[1])?,
+            &args[2..],
+        )?)),
+        "std::db::script" => {
+            db::script(as_int(&args[0])?, as_str(&args[1])?)?;
+            Ok(NxlValue::Null)
+        }
+        "std::db::close" => Ok(NxlValue::Bool(db::close(as_int(&args[0])?)?)),
+        "std::db::sql_null" => Ok(NxlValue::Null),
         "std::http::get" => http::get(as_str(&args[0])?),
         "std::http::post" => http::post(as_str(&args[0])?, as_str(&args[1])?),
         "std::http::header" => http::header(&args[0], as_str(&args[1])?).map(NxlValue::Str),

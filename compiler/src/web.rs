@@ -30,13 +30,34 @@
 //! are bound as variables before the page runs, so a template refers to a
 //! submitted `name` simply as `name`.
 //!
-//! # Where the limits are
+//! A route may instead point at an NXL program as a handler:
 //!
-//! NXL has no HTTP types, so a page is a template, not a handler: it cannot
-//! choose a status code, set a header, or call another route. Form validation
-//! is declarative — a list of required fields — and failure re-renders the page
-//! with `error` bound and status 422. Anything beyond that needs the language to
-//! grow request and response types first.
+//! ```toml
+//! [[route]]
+//! method = "GET"
+//! path = "/learners"
+//! handler = "handlers/list.nxl"
+//! ```
+//!
+//! The handler is an ordinary NXL program that declares a `handler(request)`
+//! function. The request is an ordinary map — the `std::nuf` shape plus the
+//! route parameters the manifest bound — and the handler returns the response
+//! as an ordinary map:
+//!
+//! ```nxl
+//! import std.nuf;
+//!
+//! fn handler(request) {
+//!     let body = { "ok": true };
+//!     return std.nuf.json_response(201, body);
+//! }
+//! ```
+//!
+//! Path parameters, query parameters, headers, cookies and the body are all
+//! visible to the handler; handler exceptions and handler malformed responses
+//! become a bare `500` with details logged to stderr, never leaked to the
+//! client. Handler routes take no `validate` (an NXL handler validates its own
+//! input).
 
 use crate::html;
 use crate::nuf;
@@ -57,7 +78,13 @@ pub struct Route {
     pub path: String,
     /// Page file, relative to the project's `pages/` directory.
     pub page: String,
-    /// Form fields that must be present and non-empty on a POST.
+    /// NXL handler program, relative to the project root — the alternative
+    /// to `page`. The handler is an ordinary NXL program that declares a
+    /// `handler(request)` function; it is compiled once and executed once
+    /// per request.
+    pub handler: String,
+    /// Form fields that must be present and non-empty on a POST. Only
+    /// meaningful for page routes; rejected on handler routes.
     pub validate: Vec<String>,
 }
 
@@ -144,6 +171,7 @@ impl Site {
                         method: "GET".to_owned(),
                         path: "/".to_owned(),
                         page: String::new(),
+                        handler: String::new(),
                         validate: Vec::new(),
                     });
                     current = Some(site.routes.len() - 1);
@@ -193,12 +221,13 @@ impl Site {
                             route.path = value.to_owned();
                         }
                         "page" => route.page = value.to_owned(),
+                        "handler" => route.handler = value.to_owned(),
                         "validate" => route.validate = string_list(value),
                         other => {
                             return Err(SiteError {
                                 line,
                                 message: format!(
-                                    "unknown route key '{other}' (method, path, page, validate)"
+                                    "unknown route key '{other}' (method, path, page, handler, validate)"
                                 ),
                             })
                         }
@@ -214,11 +243,59 @@ impl Site {
         }
 
         for (index, route) in site.routes.iter().enumerate() {
-            if route.page.is_empty() {
+            let set_page = !route.page.is_empty();
+            let set_handler = !route.handler.is_empty();
+            if set_page && set_handler {
                 return Err(SiteError {
                     line: 0,
-                    message: format!("route {} ({}) has no `page`", index + 1, route.path),
+                    message: format!(
+                        "route {} ({}) has both `page` and `handler`; exactly one is required",
+                        index + 1,
+                        route.path
+                    ),
                 });
+            }
+            if !set_page && !set_handler {
+                return Err(SiteError {
+                    line: 0,
+                    message: format!(
+                        "route {} ({}) has no `page` or `handler`",
+                        index + 1,
+                        route.path
+                    ),
+                });
+            }
+            if set_handler {
+                if !route.validate.is_empty() {
+                    return Err(SiteError {
+                        line: 0,
+                        message: format!(
+                            "route '{}' sets `validate`, which requires a `page`; an NXL handler validates its own input",
+                            route.path
+                        ),
+                    });
+                }
+                let file = route.handler.as_str();
+                if !(file.ends_with(".nxl") && !file.ends_with(".nxlhtml")) {
+                    return Err(SiteError {
+                        line: 0,
+                        message: format!(
+                            "route '{}' handler must be an `.nxl` program, got '{file}'",
+                            route.path
+                        ),
+                    });
+                }
+                if std::path::Path::new(file).is_absolute()
+                    || file.split('/').any(|part| part == "..")
+                {
+                    return Err(SiteError {
+                        line: 0,
+                        message: format!(
+                            "route '{}' handler must be a relative path inside the project, got '{file}'",
+                            route.path
+                        ),
+                    });
+                }
             }
             if route
                 .path
@@ -339,7 +416,7 @@ fn string_list(value: &str) -> Vec<String> {
 }
 
 /// Percent-decode one path or query segment.
-fn percent_decode(value: &str) -> String {
+pub(crate) fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -372,7 +449,7 @@ fn percent_decode(value: &str) -> String {
 }
 
 /// Read an `application/x-www-form-urlencoded` body into fields.
-fn parse_form(body: &str) -> HashMap<String, String> {
+pub(crate) fn parse_form(body: &str) -> HashMap<String, String> {
     let mut fields = HashMap::new();
     for pair in body.split('&') {
         if pair.is_empty() {
@@ -450,15 +527,25 @@ impl Request {
 }
 
 /// What a rendered page needs to know about where it came from.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct SiteContext {
     pub root: PathBuf,
     pub site: Site,
+    /// Handler programs, compiled once and cached (the result, including
+    /// failure, is remembered). Keyed by the handler path relative to the
+    /// project root.
+    pub(crate) handler_programs: std::sync::Mutex<
+        HashMap<String, Result<Arc<crate::vm::CompiledProgram>, String>>,
+    >,
 }
 
 impl SiteContext {
     pub fn new(root: PathBuf, site: Site) -> Self {
-        Self { root, site }
+        Self {
+            root,
+            site,
+            handler_programs: std::sync::Mutex::new(HashMap::new()),
+        }
     }
 
     /// The project's name, for the OpenAPI title.
@@ -566,7 +653,11 @@ pub fn build_app(context: Arc<SiteContext>) -> nuf::App {
     let mut app = nuf::App::new();
 
     for route in context.site.routes.clone() {
-        let summary = format!("Rendered from pages/{}", route.page);
+        let summary = if route.handler.is_empty() {
+            format!("Rendered from pages/{}", route.page)
+        } else {
+            format!("NXL handler {}", route.handler)
+        };
         // As served, not as written: the manifest says `:id` but the router matches
         // `{id}`, and the document has to match what the router serves.
         app.describe(
@@ -576,9 +667,35 @@ pub fn build_app(context: Arc<SiteContext>) -> nuf::App {
             false,
         );
 
+        let is_post = route.method == "POST";
+        if !route.handler.is_empty() {
+            // NXL-authored handler: the handler runs once per request with
+            // the request as an ordinary VM map; its return map becomes the
+            // response. The compiled program is cached across requests.
+            let handler_context = context.clone();
+            let handler_route = route.clone();
+            let handler = move |State(_): State<Arc<nuf::AppState>>,
+                                 uri: Uri,
+                                 headers: header::HeaderMap,
+                                 body: axum::body::Bytes| {
+                let context = handler_context.clone();
+                let route = handler_route.clone();
+                async move {
+                    crate::handler::respond(context, route, uri, headers, body).await
+                }
+            };
+
+            let method_router = if is_post {
+                axum::routing::post(handler)
+            } else {
+                axum::routing::get(handler)
+            };
+            app.route(&route.axum_path(), method_router);
+            continue;
+        }
+
         let handler_context = context.clone();
         let handler_route = route.clone();
-        let is_post = route.method == "POST";
         // `App::get`/`App::post` take a single-argument closure, which cannot
         // reach the path, the query or a submitted body, so the router is
         // composed here instead.
@@ -748,7 +865,7 @@ fn content_type_for(path: &Path) -> &'static str {
 }
 
 /// Pull the values of a pattern's `:parameters` out of a concrete path.
-fn extract_params(pattern: &str, path: &str) -> HashMap<String, String> {
+pub(crate) fn extract_params(pattern: &str, path: &str) -> HashMap<String, String> {
     let mut out = HashMap::new();
     let pattern_parts: Vec<&str> = pattern.split('/').collect();
     let path_parts: Vec<&str> = path.split('/').collect();

@@ -3804,6 +3804,45 @@ pub fn execute_program(program: &CompiledProgram) -> Result<VmResult, Diagnostic
     Ok(VmResult::with_spans(output, return_value, vm.debug_spans))
 }
 
+/// Execute a named function of a pre-compiled program with the given
+/// arguments, returning its result.
+///
+/// This is how an NXL-authored HTTP handler runs: the web layer compiles
+/// the handler module once (and caches the compiled program), builds the
+/// request map as an ordinary VM value, calls the handler with it, and
+/// converts the returned value into a real HTTP response. The program is
+/// shared by every request; the VM itself is created fresh per call, so
+/// no request can see another request's stack, handlers or tasks.
+///
+/// `args` arrive as ordinary VM values; there is no special calling
+/// convention.
+pub fn execute_handler(
+    program: &Arc<CompiledProgram>,
+    name: &str,
+    args: Vec<Value>,
+) -> Result<VmResult, Diagnostic> {
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let mut vm = Vm::with_output(Arc::clone(program), Arc::clone(&output));
+    let return_value = vm
+        .call_function(name, args)
+        .map(|(ret, _)| ret)
+        .map_err(|fault| match fault {
+            VmFault::Throw(value) => Diagnostic::error(
+                "NXL9001",
+                format!("runtime error: {value}"),
+                Span::default(),
+            ),
+            VmFault::Fatal(message) => Diagnostic::error("NXL9001", message, Span::default()),
+            VmFault::DebugStop => Diagnostic::error(
+                "NXL9001",
+                "internal error: debugger stop outside a stepping session",
+                Span::default(),
+            ),
+        })?;
+    let output = output.lock().map(|guard| guard.clone()).unwrap_or_default();
+    Ok(VmResult::with_spans(output, return_value, vm.debug_spans))
+}
+
 /// Execute a pre-compiled program under a stepping policy until the next
 /// stop or the end of the program. A fresh VM is created per call: stepping
 /// sessions replay the program from the start on every command.

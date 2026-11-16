@@ -760,6 +760,86 @@ run time like any dynamic field read; the map operations
 (`collections.get(value, "name")`) are the typed path when the key is chosen
 at run time.
 
+### 16.3 HTTP request and response values
+
+`std::nuf` exposes the NUF web framework's request and response values to
+NXL programs. Both are ordinary maps, so they compose with the
+`std.collections` operations and with a dynamic member read.
+
+A request map is `{ method, path, query, headers, cookies, body }`:
+
+| Function | Signature | Behaviour |
+|---|---|---|
+| `request(method, path)` | `(String, String) -> Value` | a fresh request with empty `query`, `headers`, `cookies` and `body` |
+| `with_query(request, name, value)` | `(Value, String, String) -> Value` | a new request with the query parameter set |
+| `with_body(request, body)` | `(Value, String) -> Value` | a new request with the body set |
+| `with_cookie(request, name, value)` | `(Value, String, String) -> Value` | a new request with the cookie set |
+| `query(request, name)` | `(Value, String) -> String` | the parameter, case-insensitively; missing is catchable (`NXL11012`) |
+| `cookie(request, name)` | `(Value, String) -> String` | the cookie, case-insensitively; missing is catchable (`NXL11012`) |
+| `json_body(request)` | `(Value) -> Value` | the body parsed as JSON; invalid is catchable (`NXL11006`) |
+
+A response map is `{ status, body, headers }`, the same shape `std::http`
+produces:
+
+| Function | Signature | Behaviour |
+|---|---|---|
+| `response(status, body)` | `(Int, String) -> Value` | text/plain response |
+| `json_response(status, value)` | `(Int, Value) -> Value` | compact JSON body with `Content-Type: application/json; charset=utf-8` |
+| `error_response(status, message)` | `(Int, String) -> Value` | JSON `{"error": message}` body |
+| `redirect(path)` | `(String) -> Value` | 302 with a `Location` header |
+| `with_header(response, name, value)` | `(Value, String, String) -> Value` | a new response/request with the header set (case-insensitive replace) |
+| `header(value, name)` | `(Value, String) -> String` | the header, case-insensitively; missing is catchable (`NXL11012`) |
+
+```nxl
+import std.json;
+import std.nuf;
+
+fn main() {
+    let body = std.json.parse("{\"name\":\"ada\"}");
+    let response = std.nuf.json_response(201, body);
+    let answer = std.nuf.with_header(response, "X-Powered-By", "nexora");
+    print(std.nuf.header(answer, "content-type"));  // application/json; charset=utf-8
+}
+```
+
+### 16.4 Database values
+
+`std::db` makes the NDB layer visible to NXL programs. It is **VM-only**:
+blocking database I/O has no synchronous equivalent in Node or browsers, so
+the JavaScript backend rejects these calls at compile time (`NXL2007`).
+An NXL program opens the database its project configured in `nxl.toml`
+(`[database] driver = ... path = ...`) and gets back an integer handle:
+
+```nxl
+import std.collections;
+import std.db;
+
+fn main() {
+    let handle = std.db.open(".");
+    std.db.execute(handle, "INSERT INTO learners (name, score) VALUES (?, ?);", "ada", 41);
+    let rows = std.db.query(handle, "SELECT name, score FROM learners;");
+    print(collections.length(rows));
+}
+```
+
+| Function | Signature | Behaviour |
+|---|---|---|
+| `open(dir)` | `(String) -> Int` | opens the project's configured database; returns a handle |
+| `query(handle, sql, ...params)` | `(Int, String, ...) -> Value` | runs a parameterized query; rows are a list of maps |
+| `execute(handle, sql, ...params)` | `(Int, String, ...) -> Int` | runs a parameterized statement; affected-row count |
+| `script(handle, sql)` | `(Int, String) -> Value` | runs a multi-statement DDL script |
+| `close(handle)` | `(Int) -> Bool` | closes the handle; returns whether it was open |
+| `sql_null()` | `() -> Value` | binds SQL `NULL` as an inline parameter |
+
+SQL parameters are ordinary NXL values passed inline, like `print`'s
+arguments: `Int`/`Float` bind as numbers, `Str` binds as text, `Bool` binds
+as `1`/`0`, and `std.db.sql_null()` binds as SQL `NULL`. An inline parameter
+list cannot be a homogeneous array literal, so parameters are variadic
+rather than a list. Cell values are text: SQL `NULL` is the string `"NULL"`
+and integers arrive as decimal strings — `std::strings::parse_int` and
+`std::strings::parse_float` convert them. An unknown handle, a missing
+`nxl.toml` or a driver failure is a catchable error (`NXL11019`).
+
 ## 17. Strings and Interpolation
 
 ```nxl fragment

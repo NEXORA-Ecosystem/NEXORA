@@ -1,0 +1,25 @@
+[package]
+name = "api"
+version = "0.1.0"
+description = "A database-backed NXL JSON API served over HTTP (Programme B, Phase 2)"
+entry = "src/main.nxl"
+target = "vm"
+
+[database]
+driver = "sqlite"
+path = "database/learners.sqlite"
+
+[[route]]
+method = "GET"
+path = "/learners"
+handler = "handlers/list.nxl"
+
+[[route]]
+method = "POST"
+path = "/learners"
+handler = "handlers/create.nxl"
+
+[[route]]
+method = "GET"
+path = "/learners/:id"
+handler = "handlers/get_one.nxl"

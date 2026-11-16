@@ -114,10 +114,9 @@ suite runs it against the scaffolded template.
 
 ### What `dev` is not
 
-- It is **not** a server-side NXL runtime. The program runs in the browser via
-  the JavaScript backend, because NXL has no HTTP types in the language yet and
-  so no handler can be written in NXL. Server-side demonstrations live behind
-  `nxl serve` (NUF).
+- It is **not** a server-side NXL runtime. The program runs in the browser
+  via the JavaScript backend, so it cannot handle HTTP requests itself;
+  server-side handlers live behind `nxl serve` (NUF).
 - It is **not** a page builder. It serves whatever is under `public/`, renders
   `public/index.nxl` when there is one, and does not compile templates,
   process assets or rewrite HTML.

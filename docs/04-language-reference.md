@@ -222,13 +222,13 @@ executed by `vm.rs`, and mirrored by the JavaScript backend for every module
 except the VM-only ones; tested in `language_frontend_tests.rs` (the
 `stdlib_*` tests run every function on the VM and on emitted Node.js and
 require identical output) and, for the collection operations, in
-`programme_b_p11_tests.rs`, `programme_b_p12_tests.rs` and `programme_b_p13_tests.rs`.
+`programme_b_p11_tests.rs`, `programme_b_p12_tests.rs`, `programme_b_p13_tests.rs`, `programme_b_p14_tests.rs` and `programme_b_p15_tests.rs`.
 
-Status: `std.strings`, `std.math`, `std.collections`, `std.json` and
-`std.crypto` are Implemented on both the VM and the JavaScript backend. The
-VM-only modules are `std.http`, `std.networking` and `std.concurrency`. The
-other `std` modules are internal Rust APIs, not NXL builtins (see the last
-bullet).
+Status: `std.strings`, `std.math`, `std.collections`, `std.json`,
+`std.crypto` and `std.nuf` are Implemented on both the VM and the JavaScript
+backend. `std.http`, `std.networking`, `std.concurrency` and `std.db` are
+Implemented on the VM only. The other `std` modules are internal Rust APIs,
+not NXL builtins (see the last bullet).
 
 - Names come from imports: `import std.math;` exposes `std.math.sqrt(..)`
   (also `math.sqrt(..)` once aliased), and `from std.strings import len` binds
@@ -271,6 +271,40 @@ bullet).
   document or trailing data is a catchable error (`NXL11006`). Keys are
   strings, so documents round-trip as maps and key order is preserved on
   parse and stringify. NaN and infinite `Float`s serialise as `null`.
+- `std.nuf` (13 functions): `request(method, path)`, `with_query(request,
+  name, value)`, `with_body(request, body)`, `with_cookie(request, name,
+  value)`, `with_header(value, name, value)`, `response(status, body)`,
+  `json_response(status, value)`, `error_response(status, message)`,
+  `redirect(path)`, `header(value, name)`, `query(request, name)`,
+  `cookie(request, name)` and `json_body(request)`. Request and response
+  values are ordinary maps, and a response map (`{ status, body, headers }`)
+  has the same shape `std::http` returns, so a dynamic member read and the
+  `std.collections` operations both work on it. All of them are pure
+  transforms: no network I/O is performed, so both backends run them. Header
+  lookups are case-insensitive, and `with_header` replaces a header
+  case-insensitively rather than appending. A missing header, query
+  parameter or cookie is a catchable error (`NXL11012`); an invalid JSON
+  body is a catchable error (`NXL11006`). Pure data transforms with no
+  blocking I/O, so this module is not VM-only.
+- `std.db` (6 functions, **VM-only**): `open(dir)`, `query(handle, sql, ...params)`,
+  `execute(handle, sql, ...params)`, `script(handle, sql)`, `close(handle)`
+  and `std::db::sql_null()`. Opens the database configured by the
+`[database]` section of
+  `dir/nxl.toml` (`sqlite` is bundled; `postgres`/`mysql`/`mariadb` route to
+  the same NDB layer), and returns an integer handle. `query` returns the
+  rows as a list of maps keyed by column name; `execute` returns the
+  affected-row count; `script` runs a multi-statement DDL script. SQL
+  parameters are passed inline, like `print`'s arguments: `std.db.query(h,
+  "SELECT * FROM learners WHERE score > ?", 40)`. `Int`/`Float` bind as
+  numbers, `Str` binds as text, `Bool` binds as `1`/`0`, and
+  `std::db::sql_null()` binds as SQL `NULL` (an inline list cannot be a homogeneous array literal, so
+  parameters are variadic rather than a list). Cell values are text: SQL
+  `NULL` is the string `"NULL"` and integers arrive as decimal strings —
+  `std::strings::parse_int`/`parse_float` convert them. An unknown handle,
+  a missing `nxl.toml`, or a driver failure is a catchable error
+  (`NXL11019`); a parameter value that is not bindable is `NXL11011`. The JavaScript
+  backend rejects these calls at compile time (NXL2007) because there is no
+  synchronous database API in Node.
 - `std.crypto` (5 functions, all `Str` -> `Str`): `sha256_hex`,
   `hex_encode`, `hex_decode`, `base64_encode`, `base64_decode`. Every
   function operates on the UTF-8 *bytes* of its input, so multi-byte

@@ -1,0 +1,15 @@
+import std.db;
+import std.nuf;
+
+/// GET /learners — list every learner, oldest first.
+fn handler(request) {
+    let handle = std.db.open(".");
+    std.db.script(handle, "CREATE TABLE IF NOT EXISTS learners (id INTEGER PRIMARY KEY, name TEXT NOT NULL);");
+    let rows = std.db.query(
+        handle,
+        "SELECT id, name FROM learners ORDER BY id;"
+    );
+    std.db.close(handle);
+    return std.nuf.json_response(200, { "learners": rows });
+}
+

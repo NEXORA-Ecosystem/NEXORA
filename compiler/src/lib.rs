@@ -9,6 +9,7 @@ pub mod devserver;
 pub mod diagnostic;
 pub mod ffi;
 pub mod hir;
+pub mod handler;
 pub mod html;
 pub mod ide;
 pub mod lexer;

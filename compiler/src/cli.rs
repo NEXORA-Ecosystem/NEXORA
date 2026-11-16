@@ -1837,7 +1837,7 @@ pub fn cmd_build(dir: &Path, release: bool) -> CliResult<BuildResult> {
 /// `tests/`, or a page in `public/` - means the same thing by the same import,
 /// so every file in a project is compiled with the same module root instead of
 /// each one looking in its own directory and finding nothing.
-fn compile_in_project(
+pub(crate) fn compile_in_project(
     dir: &Path,
     file: &Path,
 ) -> Result<crate::nir::Module, crate::diagnostic::Diagnostic> {
@@ -2075,9 +2075,11 @@ pub fn cmd_lsp() -> CliResult<()> {
 /// `App`, exposing its routes and an OpenAPI document. It is deliberately not
 /// the development server â€” `dev` is that, and it live-reloads a project page.
 ///
-/// Handlers here are Rust closures, because NXL has no HTTP types yet. That gap
-/// is stated rather than papered over: there is no NXL `route` block, and none
-/// is faked.
+/// Handlers for route-page projects are Rust closures; handlers for
+/// `handler` routes are NXL programs executed by `crate::handler`. Both
+/// flow through here: a project with `[[route]]` entries is served those,
+/// and a project with none gets the demonstration routes, so `serve`
+/// always has something real to answer with.
 /// Build the application `serve` runs for a project.
 ///
 /// A project that declares `[[route]]` entries is served those. A project that

@@ -1,0 +1,16 @@
+import std.collections;
+import std.db;
+import std.nuf;
+
+/// POST /learners — create a learner from a JSON body `{"name": "..."}`.
+fn handler(request) {
+    let input = std.nuf.json_body(request);
+    let name = collections.get(input, "name");
+
+    let handle = std.db.open(".");
+    std.db.script(handle, "CREATE TABLE IF NOT EXISTS learners (id INTEGER PRIMARY KEY, name TEXT NOT NULL);");
+    std.db.execute(handle, "INSERT INTO learners (name) VALUES (?);", name);
+    std.db.close(handle);
+    return std.nuf.json_response(201, { "name": name });
+}
+

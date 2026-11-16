@@ -126,28 +126,34 @@ signing variables are in [Mobile](25-mobile.md).
 [[route]]
 method = "GET"           # GET (default) or POST
 path = "/posts/:id"      # must start with "/"; ":name" becomes a variable
-page = "post.nxlhtml"    # required: the page template to render
-validate = ["name", "email"]  # POST only: required form fields
+page = "post.nxlhtml"    # the page template to render — or:
+handler = "handlers/list.nxl"  # an NXL program with a handler(request) function
+validate = ["name", "email"]  # page routes only: required form fields
 ```
 
 | Key | Rules |
 | --- | --- |
 | `method` | `GET` or `POST` (case-insensitive); anything else is a line-numbered error. |
-| `path` | Must start with `/`. A `:segment` binds a variable of that name for the page (e.g. `id` above). |
-| `page` | Required. A route without a page is an error. |
-| `validate` | List of form field names that must be present. A POST submission missing one is answered with **422** and the page redrawn with `error` set. |
+| `path` | Must start with `/`. A `:segment` binds a variable of that name for the page (e.g. `id` above), or a key of the same name in the handler's request map. |
+| `page` | Page route. A file inside `pages/` to render. Exactly one of `page` or `handler` per route. |
+| `handler` | Handler route. An `.nxl` program (relative path inside the project) that declares a `handler(request)` function and is executed once per request; it returns the response as an ordinary map. Exactly one of `page` or `handler` per route. Handler routes take no `validate`. |
+| `validate` | Page routes only. A list of form field names that must be present. A POST submission missing one is answered with **422** and the page redrawn with `error` set. |
 
 Every problem with a route — unknown key, an unknown table while parsing web
-routes (`[[anything]]` other than `[[route]]`), missing page — is reported with
-its line number: `line N: unknown route key '...' (method, path, page,
-validate)`. A mobile project's `[mobile]` and `[[mobile.screens]]` tables are
-handled by the mobile parser, not by web routing. There is no convention that
-invents routes behind your back; the routes in the manifest are the routes the
-server serves. `GET /openapi.json` describes them.
+routes (`[[anything]]` other than `[[route]]`), missing page/handler, both
+or neither of `page`/`handler`, a `validate` set on a handler route, a
+handler path that is absolute, escapes the project, or is not an `.nxl`
+file — is reported with its line number: `line N: unknown route key '...'
+(method, path, page, handler, validate)`. A mobile project's `[mobile]` and
+`[[mobile.screens]]` tables are handled by the mobile parser, not by web
+routing. There is no convention that invents routes behind your back; the
+routes in the manifest are the routes the server serves. `GET
+/openapi.json` describes them.
 
-A route whose declared page is missing fails at startup, before anything is
-served: `serve` reports it and exits non-zero rather than answering requests
-with a half-built site.
+A route whose declared page is missing or whose handler cannot be compiled
+fails at request time: `GET /openapi.json` and the server keep answering,
+and the failing route returns a bare `500 Internal Server Error` with the
+cause printed to the server's stderr.
 
 ## `[database]`
 
