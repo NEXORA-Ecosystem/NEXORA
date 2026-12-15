@@ -71,7 +71,7 @@ fn compile_ok(name: &str, source: &str) -> Module {
 }
 
 fn compile_err(name: &str, source: &str) -> nxl_compiler::diagnostic::Diagnostic {
-    compile_to_nir(&SourceFile::new(name, source)).expect_err("program should be rejected")
+    *compile_to_nir(&SourceFile::new(name, source)).expect_err("program should be rejected")
 }
 
 fn vm_output(module: &Module) -> Vec<String> {
@@ -692,7 +692,7 @@ fn wp6_verifier_diagnostics_render_source_level_type_names() {
             }
         }
         assert!(poisoned, "the probe requires an array index read");
-        module
+        *module
             .verify()
             .expect_err("a struct value cannot index an array")
     }

@@ -33,7 +33,7 @@ fn compile_ok(name: &str, source: &str) -> Module {
 }
 
 fn compile_err(name: &str, source: &str) -> nxl_compiler::diagnostic::Diagnostic {
-    compile_to_nir(&SourceFile::new(name, source)).expect_err("program should be rejected")
+    *compile_to_nir(&SourceFile::new(name, source)).expect_err("program should be rejected")
 }
 
 fn code_of(name: &str, source: &str) -> String {

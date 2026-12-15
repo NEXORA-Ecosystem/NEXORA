@@ -46,7 +46,10 @@ validate = ["name", "email", "message"]
 `page`, `layout` and `not_found` are file names inside `pages/` and `layouts/`.
 An unknown key in a `[[route]]`, a path that does not start with `/`, a method
 other than `GET` or `POST`, and a route with no `page` are all reported with a
-line number rather than ignored.
+line number rather than ignored. Only `GET` and `POST` routes are supported;
+other HTTP methods are not declared by the manifest. Handler routes execute
+through the VM with a 30-second request deadline and return a generic `504`
+when that deadline is exceeded.
 
 ## Pages
 

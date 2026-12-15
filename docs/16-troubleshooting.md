@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | `error[NXL12007]: expected field name` on struct | Parser wants no trailing comma in field list | Write `struct S { id: Int }` (no trailing comma) |
 | `error[NXL12007]: cannot assign to immutable binding 'i'` | `let` is immutable | Use `let mut i = ...` |
-| `error[NDB14005]: driver 'postgres' is NOT IMPLEMENTED` | Only SQLite is live | Switch `[database].driver` to `"sqlite"` |
+| `error[NDB14005]: driver '...' is not supported` | Unknown/unsupported driver name, or non-SQLite driver selected without verified support in this workspace | Use a supported configured driver name; for verified Phase 4/P4R evidence use `sqlite`. Non-SQLite drivers are not verified by this repository evidence. |
 | `nxl db:migrate` reports "migration '...' failed and was rolled back" | SQL error inside up-section | Fix the SQL; the partial transaction is undone and not recorded |
 | `error[NXL17002]: bridge I/O error` from FFI | Guest program closed early | Ensure your script defines real functions and never calls `exit()` except via `__exit__` |
 | PHP bridge returns `invalid JSON from guest` | Bytes emitted before `<?php` | The harness must start exactly with `<?php` |

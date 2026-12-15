@@ -21,13 +21,13 @@ pub struct CompiledArtifact {
 // ── Public entry points ───────────────────────────────────────────────────────
 
 /// Compile a NXL source file to a JavaScript artifact.
-pub fn compile_js(source: &SourceFile) -> Result<CompiledArtifact, Diagnostic> {
+pub fn compile_js(source: &SourceFile) -> crate::diagnostic::DiagnosticResult<CompiledArtifact> {
     let module = crate::compile_to_nir(source)?;
     compile_js_module(&module)
 }
 
 /// Compile an already-lowered module (possibly multi-file) to JavaScript.
-pub fn compile_js_module(module: &Module) -> Result<CompiledArtifact, Diagnostic> {
+pub fn compile_js_module(module: &Module) -> crate::diagnostic::DiagnosticResult<CompiledArtifact> {
     let js = JsBackend::new(module).emit()?;
     Ok(CompiledArtifact {
         target: "js".to_owned(),
@@ -43,7 +43,7 @@ pub struct NativeArtifact {
 }
 
 /// Compile a NXL source file to a native artifact (Rust source).
-pub fn compile_native(source: &SourceFile) -> Result<NativeArtifact, Diagnostic> {
+pub fn compile_native(source: &SourceFile) -> crate::diagnostic::DiagnosticResult<NativeArtifact> {
     let module = crate::compile_to_nir(source)?;
     let rust = RustBackend::new(&module).emit()?;
     Ok(NativeArtifact {
@@ -188,7 +188,7 @@ impl<'m> JsBackend<'m> {
         }
     }
 
-    fn emit(mut self) -> Result<String, Diagnostic> {
+    fn emit(mut self) -> crate::diagnostic::DiagnosticResult<String> {
         self.emit_header();
         self.emit_builtins();
         for function in &self.module.functions {
@@ -390,7 +390,7 @@ impl<'m> JsBackend<'m> {
 
     // ── Function ──────────────────────────────────────────────────────────────
 
-    fn emit_function(&mut self, function: &Function) -> Result<(), Diagnostic> {
+    fn emit_function(&mut self, function: &Function) -> crate::diagnostic::DiagnosticResult<()> {
         self.vars.clear();
         self.name_vars.clear();
         self.inlined_blocks.clear();
@@ -530,7 +530,7 @@ impl<'m> JsBackend<'m> {
         idx: usize,
         total: usize,
         function: &Function,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         // Emit a label comment for non-entry blocks that have predecessors.
         if idx > 0 {
             self.line(&format!("// bb{}:", block.id));
@@ -548,7 +548,11 @@ impl<'m> JsBackend<'m> {
 
     /// Emit one recovered loop as a native JS loop, consuming every block in
     /// its body so the straight-line emitter never sees them again.
-    fn emit_loop(&mut self, info: &LoopInfo, function: &Function) -> Result<(), Diagnostic> {
+    fn emit_loop(
+        &mut self,
+        info: &LoopInfo,
+        function: &Function,
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         for idx in &info.blocks {
             self.emitted_blocks.insert(*idx);
         }
@@ -570,7 +574,7 @@ impl<'m> JsBackend<'m> {
         info: &LoopInfo,
         header: &BasicBlock,
         function: &Function,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         // `for` loops iterate a sequence, so they become a native for-of with
         // the item bound before the rest of the header instructions run.
         let iterator = header.instructions.iter().find_map(|instr| {
@@ -628,7 +632,11 @@ impl<'m> JsBackend<'m> {
         Ok(())
     }
 
-    fn require_block(&self, id: BasicBlockId, function: &Function) -> Result<usize, Diagnostic> {
+    fn require_block(
+        &self,
+        id: BasicBlockId,
+        function: &Function,
+    ) -> crate::diagnostic::DiagnosticResult<usize> {
         block_index(function, id).ok_or_else(|| {
             Diagnostic::error(
                 "NXL2007",
@@ -640,7 +648,10 @@ impl<'m> JsBackend<'m> {
 
     // ── Instructions ──────────────────────────────────────────────────────────
 
-    fn emit_instruction(&mut self, instruction: &Instruction) -> Result<(), Diagnostic> {
+    fn emit_instruction(
+        &mut self,
+        instruction: &Instruction,
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         match instruction {
             Instruction::Parameter { result, .. } => {
                 // The parameter already arrives in the signature; bind its
@@ -1159,7 +1170,10 @@ impl<'m> JsBackend<'m> {
     ///
     /// Loop bodies run in a fresh block scope per iteration so `let`
     /// declarations inside them cannot collide across iterations.
-    fn emit_nested(&mut self, instruction: &Instruction) -> Result<(), Diagnostic> {
+    fn emit_nested(
+        &mut self,
+        instruction: &Instruction,
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         match instruction {
             Instruction::If {
                 condition,
@@ -1235,7 +1249,7 @@ impl<'m> JsBackend<'m> {
         block_idx: usize,
         total_blocks: usize,
         function: &Function,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         match terminator {
             Terminator::Return { value, .. } => {
                 if value.is_some() {
@@ -1306,7 +1320,7 @@ impl<'m> JsBackend<'m> {
         &mut self,
         block_idx: usize,
         function: &Function,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         // A nested loop is emitted natively at its own header, then control
         // continues where the loop leaves off.
         if let Some(info) = self.loops.get(&block_idx).cloned() {
@@ -1417,7 +1431,7 @@ impl<'m> JsBackend<'m> {
         span: Span,
         block_idx: usize,
         function: &Function,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         let Some(target_idx) = block_index(function, target) else {
             return Err(Diagnostic::error(
                 "NXL2007",
@@ -1547,7 +1561,7 @@ impl<'m> RustBackend<'m> {
         }
     }
 
-    fn emit(mut self) -> Result<String, Diagnostic> {
+    fn emit(mut self) -> crate::diagnostic::DiagnosticResult<String> {
         self.emit_header();
         for function in &self.module.functions {
             self.emit_function(function)?;
@@ -1574,7 +1588,7 @@ impl<'m> RustBackend<'m> {
         .unwrap();
     }
 
-    fn emit_function(&mut self, function: &Function) -> Result<(), Diagnostic> {
+    fn emit_function(&mut self, function: &Function) -> crate::diagnostic::DiagnosticResult<()> {
         self.vars.clear();
         self.name_vars.clear();
         self.inlined_blocks.clear();
@@ -1666,7 +1680,7 @@ impl<'m> RustBackend<'m> {
         idx: usize,
         total: usize,
         function: &Function,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         if idx > 0 {
             self.line(&format!("// bb{}:", block.id));
         }
@@ -1684,7 +1698,7 @@ impl<'m> RustBackend<'m> {
         &mut self,
         instruction: &Instruction,
         function: &Function,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         match instruction {
             Instruction::Parameter { .. } => {}
             Instruction::Constant { result, value, .. } => {
@@ -1975,7 +1989,7 @@ impl<'m> RustBackend<'m> {
         block_idx: usize,
         total_blocks: usize,
         _function: &Function,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         match terminator {
             Terminator::Return { value, .. } => {
                 if let Some(v) = value {

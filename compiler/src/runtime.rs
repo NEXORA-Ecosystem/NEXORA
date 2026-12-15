@@ -96,13 +96,16 @@ impl Runtime {
     /// Returns `Err(Diagnostic)` if compilation fails.
     /// Returns `Ok(ExecutionResult)` with the captured output if Node.js is
     /// available; returns a `RuntimeError` diagnostic if Node.js is not found.
-    pub fn run(&self, source: &SourceFile) -> Result<ExecutionResult, Diagnostic> {
+    pub fn run(&self, source: &SourceFile) -> crate::diagnostic::DiagnosticResult<ExecutionResult> {
         let artifact = crate::backend::compile_js(source)?;
         self.run_artifact(&artifact.source, source)
     }
 
     /// Execute an already-lowered module (possibly multi-file) via Node.js.
-    pub fn run_module(&self, module: &crate::nir::Module) -> Result<ExecutionResult, Diagnostic> {
+    pub fn run_module(
+        &self,
+        module: &crate::nir::Module,
+    ) -> crate::diagnostic::DiagnosticResult<ExecutionResult> {
         let artifact = crate::backend::compile_js_module(module)?;
         let pseudo = SourceFile::new(module.name.clone(), "");
         self.run_artifact(&artifact.source, &pseudo)
@@ -112,7 +115,7 @@ impl Runtime {
         &self,
         js_source: &str,
         source: &SourceFile,
-    ) -> Result<ExecutionResult, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<ExecutionResult> {
         self.execute_js(js_source, source)
     }
 
@@ -121,7 +124,7 @@ impl Runtime {
         &self,
         js_source: &str,
         source: &SourceFile,
-    ) -> Result<ExecutionResult, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<ExecutionResult> {
         // Write JS to a temp file so Node.js can execute it.
         let tmp_path = std::env::temp_dir().join(format!(
             "nxl_runtime_{}.js",
@@ -246,11 +249,13 @@ fn wait_with_timeout(
 /// Compile and run a NXL source file with default runtime configuration.
 ///
 /// This is the implementation of `nxlc run <file>`.
-pub fn run(source: &SourceFile) -> Result<ExecutionResult, Diagnostic> {
+pub fn run(source: &SourceFile) -> crate::diagnostic::DiagnosticResult<ExecutionResult> {
     Runtime::new().run(source)
 }
 
 /// Compile and run an already-lowered module (possibly multi-file).
-pub fn run_module(module: &crate::nir::Module) -> Result<ExecutionResult, Diagnostic> {
+pub fn run_module(
+    module: &crate::nir::Module,
+) -> crate::diagnostic::DiagnosticResult<ExecutionResult> {
     Runtime::new().run_module(module)
 }

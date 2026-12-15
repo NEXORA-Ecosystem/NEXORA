@@ -20,6 +20,17 @@ Status vocabulary (used exactly, nowhere else in this file):
 Evidence date: 2026-11-09, working tree based on commit `8572d5f` plus the
 Module 2.7 changes (WP-A through WP-E).
 
+Latest evidence: see the Programme B Phase 2 quality remediation outcome below
+(2026-11-28, HEAD `2203d91`), `PROGRAMME_B_PHASE_2_OWNER_ACCEPTANCE.md`,
+`PROGRAMME_B_PHASE_2_VERIFICATION_REPORT.md`, and
+`PROGRAMME_B_PHASE_2_QUALITY_REMEDIATION_REPORT.md`, plus the Programme B Phase 3
+verification below (2026-11-30, same HEAD) and
+`PROGRAMME_B_PHASE_3_VERIFICATION_REPORT.md`. Phase 2 is accepted with
+documented exceptions; Phase 3 implementation and verification are complete but
+await a separate owner decision. Neither is a production-readiness declaration.
+Earlier closeout and verification entries remain historical; where they
+disagree, the recorded acceptance and verification outcomes are current.
+
 ## Compiler and language
 
 | Area | Status | Evidence | Known gap |
@@ -87,7 +98,7 @@ Module 2.7 changes (WP-A through WP-E).
 | Subsystem | Status | Evidence | Known gap |
 | --- | --- | --- | --- |
 | NDB | Implemented | Driver/ORM/pool/migration tests | Live multi-driver matrix depends on the environment |
-| NUF | Implemented | Auth/CSRF/OpenAPI tests | NXL-authored routes are not implemented |
+| NUF | Implemented | Auth/CSRF/OpenAPI tests; Phase 2 handler routes in `compiler/tests/phase_2_handler_tests.rs` (19 tests executed and passed in the 2026-11-27 verification; targeted probes recorded in the verification snapshot) | NXL-authored handler routes are implemented (VM only); page routes remain templates. Several hardening cases remain incompletely tested; see current verification snapshot |
 | NUI | Partially implemented | HTML adapter tests | No desktop/WASM adapter |
 | NLS | Partially implemented | Workspace index, find-references, rename tests | No semantic code actions |
 | NIDE | Partially implemented | IDE tests | Delegates to the compiler model |
@@ -95,11 +106,149 @@ Module 2.7 changes (WP-A through WP-E).
 | Mobile | Partially implemented | Android build tests | iOS is Not implemented; launching needs a device/emulator |
 | Release packaging | Partially implemented | Installer/package scripts | Windows is built locally; Linux/macOS are built in CI |
 
+## Programme B Phase 2 closeout (2026-11-26)
+
+Baseline: HEAD `2203d91`, parent `2a7f65b`, clean working tree. Full evidence
+and the per-test classification are in `PROGRAMME_B_PHASE_2_CLOSEOUT_REPORT.md`.
+
+- NXL-authored handler routes: implemented in `compiler/src/handler.rs` and
+  `web.rs`; 19 tests in `compiler/tests/phase_2_handler_tests.rs` inspected,
+  including a database-backed NXL API over real HTTP. **Not executed here.**
+- `cargo fmt --all -- --check`: exit 1 (PR-5).
+- `cargo clippy --all-targets -- -D warnings`: exit 101, **environment-blocked**
+  (`dlltool` cannot create import libraries; no `as.exe` assembler on this
+  host). No lint finding was observed, so none is claimed.
+- `cargo test --workspace --no-fail-fast`: exit 101, **environment-blocked** at
+  the same dependency build; 0 tests executed, 0 passed, 0 failed.
+- Toolchain present but off PATH: cargo/rustc 1.100.0; Python 3.15.2; Node 26.13.1.
+- Formal acceptance: **not accepted** — no owner approval artefact was found.
+
+Incompletely tested (untested risks, not demonstrated defects unless stated):
+concurrent handler/cache behaviour, handler-supplied header safety, request
+body size, DB errors inside handlers, unknown-route/method mismatch, default
+content type, secure headers on handler responses, symlink-style path escape,
+cache bounding, and VM-only backend boundaries. Rustfmt failure is a
+demonstrated defect (PR-5).
+
 ## Verification snapshot
 
-The Module 2.7 verification run is recorded below. Counts are the exact
-`cargo test --workspace` result in this working tree; environment-blocked
-tests are reported separately rather than counted as passes.
+### Programme B Phase 2 verification (2026-11-27, pre-remediation)
+
+This run supersedes the environment-blocked entries in the 2026-11-26 closeout.
+It is verification evidence only: Phase 2 acceptance remains **pending owner
+approval**, and no release tag or production-ready declaration was made.
+
+- Host: `stable-x86_64-pc-windows-msvc` under `vcvars64.bat`, cargo/rustc 1.100.0.
+  The earlier GNU `dlltool`/`as.exe` blocker does not apply to this host path.
+- Formatting: `cargo +stable-x86_64-pc-windows-msvc fmt --all -- --check` exits
+  **1** with 11 rustfmt diff sites in `handler.rs`, `lib.rs`, `vm.rs`, `web.rs`
+  and `phase_2_handler_tests.rs`. PR-5 remains open; no source or test edit was
+  made.
+- Phase 2 tests: `cargo +stable-x86_64-pc-windows-msvc test --test
+  phase_2_handler_tests` exits **0**: **19 passed, 0 failed, 0 ignored, 0
+  measured, 0 filtered**.
+- Full workspace: `cargo +stable-x86_64-pc-windows-msvc test --workspace
+  --no-fail-fast` exits **0**: **51 result lines, 1,314 passed, 0 failed, 0
+  ignored, 0 filtered**; doc-tests 0. `ffi_tests` passes with Python installed.
+- Clippy: `cargo +stable-x86_64-pc-windows-msvc clippy --all-targets -- -D
+  warnings` exits **101** with **296 errors** (280 `result_large_err`, 3
+  `too_many_arguments`, 2 `needless_borrow`, 2 `manual_is_multiple_of`, and 9
+  single-instance lints). Two findings were in Phase 2 code:
+  `src/handler.rs:232:47` (closure) and `src\vm.rs:3823:6` (`execute_handler`),
+  both `result_large_err` on a 144-byte `Diagnostic` `Err`. The CI gate was red
+  and neither was fixed during verification.
+- Targeted probes against real `nxlc serve`: default content type, secure
+  headers, 404 for unknown routes, 405 with `allow: POST` for method mismatch,
+  refusal of an invalid handler-supplied header value (bare 500; no injected
+  header reached the client), 20 concurrent requests all 200, and a 1 MiB
+  request body accepted with 204. DB errors inside handlers, symlink-style
+  handler path escape, cache bounding/eviction, handler timeout/cancellation,
+  and JS/Rust backend parity remain untested risks, not demonstrated
+  vulnerabilities.
+- Formal acceptance: **pending owner approval**. Tests are green, but the
+  formatting and Clippy gates are red.
+
+### Current: Programme B Phase 2 quality remediation outcome (2026-11-28)
+
+Explicit owner authorisation covered PR-5 formatting, the Phase 2 Clippy
+findings, backlog classification, and full re-verification. No Git mutation,
+release, or formal acceptance occurred.
+
+- Formatting: `cargo +stable-x86_64-pc-windows-msvc fmt --all -- --check` exits
+  **0**. PR-5 is fixed by rustfmt-only changes in the five previously listed
+  files; no source logic or test logic changed.
+- Phase 2 Clippy findings: both `handler.rs:232:47` and `vm.rs:3823:6` are
+  fixed by boxing `Diagnostic` in `execute_handler`
+  (`Result<VmResult, Box<Diagnostic>>`). No Phase 2 Clippy location remains.
+- Phase 2 tests: `cargo +stable-x86_64-pc-windows-msvc test --test
+  phase_2_handler_tests` exits **0**: **19 passed, 0 failed, 0 ignored, 0
+  measured, 0 filtered**.
+- Full workspace: `cargo +stable-x86_64-pc-windows-msvc test --workspace
+  --no-fail-fast -- --test-threads=1` exits **0**: **51 result lines, 1,314
+  passed, 0 failed, 0 ignored, 0 filtered**; doc-tests 0. Test threads were
+  serialized because `p6_rust_tests` stalls when two tests spawn `rustc`
+  concurrently on this host; that target passed 6/6 in 73.24 s in isolation.
+  No test was skipped. An interrupted build left one corrupt `.pdb`, removed
+  before the final run; neither issue is a source regression.
+- Clippy: `cargo +stable-x86_64-pc-windows-msvc clippy --all-targets -- -D
+  warnings` still exits **101**, now with **294** pre-existing errors (278
+  `result_large_err`, 3 `too_many_arguments`, 2 `needless_borrow`, 2
+  `manual_is_multiple_of`, and 9 single-instance lints). Dominant files:
+  `nir.rs` 59, `parser.rs` 56, `cli.rs` 54, `wasm_backend.rs` 36, `mobile.rs`
+  23, `backend.rs` 19. The CI gate remains red and needs separate treatment.
+- Clippy baseline: a read-only comparison against parent `2a7f65b` produced the
+  same **294** findings by file and lint, with zero findings unique to the
+  current tree. See `PROGRAMME_B_PHASE_2_CLIPPY_BASELINE_COMPARISON_REPORT.md`.
+  This confirms the pre-existing classification but does not waive the backlog
+  or turn CI green.
+- Formal acceptance: **approved with documented exceptions** by explicit owner
+  decision in `PROGRAMME_B_PHASE_2_OWNER_ACCEPTANCE.md`. Formatting and all test
+  gates are green; Clippy remains red on the accepted 294-error backlog. No
+  release tag, production-readiness claim, or 1.0 readiness claim was made.
+  Phase 3 still requires separate written authorisation.
+
+### Programme B Phase 3 verification (2026-11-30)
+
+Explicit owner authorisation on 2026-11-30 permitted execution of
+`PROGRAMME_B_PHASE_3_CODING_AGENT_PROMPT.md`. Implementation is confined to
+`examples/task-management-api/`, one new integration-test target, example
+documentation, the two Phase 3 reports, and this readiness update. No framework
+code was changed and HEAD remains `2203d91`.
+
+- CLI/DB: `nxlc db:create`, `db:migrate`, `db:status` and a repeat `db:migrate`
+  reported a clean setup, one applied migration in batch 1, and `nothing to
+  migrate`. See `PROGRAMME_B_PHASE_3_VERIFICATION_REPORT.md`.
+- HTTP/DB integration: `cargo +stable-x86_64-pc-windows-msvc test --test
+  phase_3_task_api_tests -- --test-threads=1 --nocapture` exits **0**: **5
+  passed, 0 failed, 0 ignored, 0 measured, 0 filtered**. The target exercises
+  CRUD, route/query parameters, validation, headers, transactions, migrations
+  and persistence after server restarts through the real `nxlc serve` process.
+  Two owner-authorised evidence-completion tests additionally verify rollback
+  after an injected SQLite failure and structured errors for non-numeric, zero,
+  negative and oversized IDs.
+- Full workspace: `cargo +stable-x86_64-pc-windows-msvc test --workspace
+  --no-fail-fast -- --test-threads=1` exits **0**: **52 result lines, 1,319
+  passed, 0 failed, 0 ignored, 0 measured, 0 filtered**. Serialized test threads
+  remain a documented host precaution for `p6_rust_tests`; no test was skipped.
+- Formatting: `cargo +stable-x86_64-pc-windows-msvc fmt --all -- --check` exits
+  **0** after rustfmt normalisation of the new Phase 3 test file. No unrelated
+  source or test logic changed.
+- Clippy: `cargo +stable-x86_64-pc-windows-msvc clippy --all-targets -- -D
+  warnings` still exits **101** with **294** findings, identical to the
+  accepted Phase 2 backlog; no finding references a Phase 3 file. CI remains
+  red and this is not a quality waiver.
+- Endpoint adjustment: update and delete are exposed as `POST /api/tasks/:id/update`
+  and `POST /api/tasks/:id/delete` because the existing router accepts only
+  `GET` and `POST`. No router change was made.
+- Stop gate: Phase 3 is **not accepted**, Phase 4 has not started, and no
+  release, tag, 1.0 readiness claim or closure of the Phase 2 risk register is
+  claimed. A separate owner decision is required.
+
+### Historical Module 2.7 verification run (2026-11-09)
+
+Counts are the exact `cargo test --workspace` result in that working tree;
+environment-blocked tests are reported separately rather than counted as
+passes.
 
 - Focused WP-A: `generics_tests` 46 passed, `ownership_tests` 48 passed.
 - Focused WP-B/WP-C: `type_system_baseline_tests` 35 passed, including 13 new
@@ -124,8 +273,14 @@ tests are reported separately rather than counted as passes.
 
 Verdict: the compiler is **not** ready for an NXL 1.0 release candidate. The
 blockers remain the full type system, native backends, complete NIR semantics,
-a production runtime, a hosted registry, NXL-authored server routes, and
-broader NUI adapters. No release tag should be cut until those shrink.
+a production runtime, a hosted registry, the still-red Clippy gate, the
+untested handler-route cases listed above, and broader NUI adapters. The
+formatting gate and test gates are green: 19 Phase 2 tests, 5 Phase 3 tests and
+1,319 workspace tests passed after Phase 3 verification. Formal Phase 2
+acceptance is recorded as approved with documented exceptions; Phase 3
+implementation and verification are complete but not accepted. Neither decision
+removes these blockers, certifies production readiness, or turns the CI Clippy
+gate green. No release tag should be cut until those blockers shrink.
 
 ## Open production-readiness defects
 
@@ -134,12 +289,15 @@ addressed by an authorised change.
 
 | # | Defect | Evidence | Assessment and recommended treatment |
 | --- | --- | --- | --- |
-| PR-1 | The CI Clippy gate is red: `.github/workflows/ci.yml` runs `cargo clippy --all-targets -- -D warnings`, and the tree reports 308 warnings. | 288 are `result_large_err` on `CliError`; the rest are spread over `hir.rs`, `mobile.rs`, `nir.rs`, `project.rs`, `stdlib.rs`, `vm.rs`, `wasm_backend.rs` and two test files. | **Investigated.** `CliError` is 224 bytes (152 before A6), over the lint's 128-byte threshold, so the lint fired before the A-series as well. The threshold cannot be met without changing the type's shape: the realistic options are (a) `CliResult<T> = Result<T, Box<CliError>>`, (b) boxing the string fields, or (c) a targeted `#[allow]` on a deliberate design choice. (a) is the smallest behavioural change — field access auto-derefs, so most call sites and tests are unaffected — but it changes the CLI's public error type and adds one allocation per failure, which is on a cold path. (b) shrinks without an allocation but touches every construction site. (c) is suppression and is explicitly not the answer. Recommendation: (a), as its own change, with the API impact measured and documented. |
+| PR-1 | The CI Clippy gate is red: `.github/workflows/ci.yml` runs `cargo clippy --all-targets -- -D warnings`, and the 2026-11-28 MSVC-host run reports 294 errors. | 278 are `result_large_err`; the two Phase 2 findings were fixed, and the rest are pre-existing findings spread over multiple compiler sources and test files. | **Investigated.** `CliError` is 224 bytes (152 before A6), over the lint's 128-byte threshold, so the lint fired before the A-series as well. The threshold cannot be met without changing the type's shape: the realistic options are (a) `CliResult<T> = Result<T, Box<CliError>>`, (b) boxing the string fields, or (c) a targeted `#[allow]` on a deliberate design choice. (a) is the smallest behavioural change — field access auto-derefs, so most call sites and tests are unaffected — but it changes the CLI's public error type and adds one allocation per failure, which is on a cold path. (b) shrinks without an allocation but touches every construction site. (c) is suppression and is explicitly not the answer. Recommendation: (a), as its own change, with the API impact measured and documented. |
 | PR-2 | The language specification described `std.list` builtins that do not exist. | A repository-wide search found the claim and nothing else. | **Fixed.** Module 3.1 (B1) removed the `std.list` claim; Programme B P1.1 made the corrected text true rather than merely honest: the specification §16 and `docs/04-language-reference.md` now document the implemented `std.collections` operations, and a second false claim (`std.map` builtins) found in the same sections was removed. P1.2 extended both documents with the implemented map operations, map literals, the `Map<K, V>` type and the `NXL11018` missing-key code. |
 | PR-3 | NXL cannot reach the web framework, the database or the HTTP layer from NXL code. | The HTTP Phase 0 audit: the framework, the servers and the drivers are Rust-side; NXL had no request/response types, no maps, no JSON values and no collection operations. | **Open by design.** P1.2 made the source-level map value real (literal, `Map<K, V>` type, operations, key iteration, order-independent equality); P1.3 made JSON values real (`std::json::parse`/`stringify`, with the JSON parser's own defects fixed); P1.4 exposed the NUF request and response values as ordinary maps (`std::nuf::*`), so an NXL program can build and inspect an entire HTTP response; P1.5 exposes the NDB layer as `std::db` (`open`/`query`/`execute`/`script`/`close`), so an NXL program can read and write the project's configured database with rows as ordinary maps. Blocking I/O (the database bridge and the HTTP client) stays VM-only with JavaScript rejected at compile time; the pure data transforms (`std::nuf`, `std::json`) run on both backends. |
 | PR-4 | The `http_tests` and `nls_tests` suites are flaky under the parallel workspace run. | Both bind ports; both pass in isolation (16/16, 20/20) and both have failed intermittently in full runs. | **Open.** A scheduling flake, not a code defect; it should be made deterministic (a fixed or ephemeral-port discipline with a retry) so a red full run always means a real failure. |
+| PR-5 | Phase 2 source is not rustfmt-clean. | `cargo fmt --all -- --check` exited 1 with diffs in `compiler/src/handler.rs`, `src/lib.rs`, `src/vm.rs`, `src/web.rs` and `compiler/tests/phase_2_handler_tests.rs`. | **Fixed (2026-11-28).** Rustfmt-only remediation applied under explicit authorisation; `cargo +stable-x86_64-pc-windows-msvc fmt --all -- --check` now exits 0. No source or test logic changed. |
 
 Two more boundaries are recorded above as scope limits rather than defects:
-the Clippy findings predate the A-series, and the two `ffi_tests` failures are
-environment-blocked (`python` is not installed on this host) and are reported
-as failures, never as passes.
+the Clippy findings predate the A-series, and the two `ffi_tests` failures were
+environment-blocked in the 2026-11-09 run (`python` was not installed on that
+host) and were reported as failures, never as passes. Python 3.15.2 is present
+on the current host, and the 2026-11-28 MSVC-host workspace run has a current
+result: `ffi_tests` passed.

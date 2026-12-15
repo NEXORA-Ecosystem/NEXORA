@@ -80,8 +80,20 @@ pub struct Diagnostic {
     pub notes: Vec<DiagnosticNote>,
 }
 
+/// A `Result` whose error is a boxed diagnostic.
+///
+/// `Diagnostic` is a rich, public value type; boxing the error preserves its
+/// fields and rendering API while avoiding large `Err` variants in compiler
+/// signatures. The allocation occurs only on failure paths.
+pub type DiagnosticResult<T> = Result<T, Box<Diagnostic>>;
+
 impl Diagnostic {
-    pub fn error(code: impl Into<String>, message: impl Into<String>, span: Span) -> Self {
+    /// An unboxed diagnostic for conversions and callers that need the value.
+    pub(crate) fn plain_error(
+        code: impl Into<String>,
+        message: impl Into<String>,
+        span: Span,
+    ) -> Self {
         Self {
             code: code.into(),
             severity: Severity::Error,
@@ -93,21 +105,26 @@ impl Diagnostic {
         }
     }
 
-    pub fn with_help(mut self, help: impl Into<String>) -> Self {
+    /// The boxed error used throughout compiler `Result` signatures.
+    pub fn error(code: impl Into<String>, message: impl Into<String>, span: Span) -> Box<Self> {
+        Box::new(Self::plain_error(code, message, span))
+    }
+
+    pub fn with_help(mut self, help: impl Into<String>) -> Box<Self> {
         self.help = Some(help.into());
-        self
+        Box::new(self)
     }
 
     /// Record the file the diagnostic was raised in.
-    pub fn with_file(mut self, file: impl Into<String>) -> Self {
+    pub fn with_file(mut self, file: impl Into<String>) -> Box<Self> {
         self.file = Some(file.into());
-        self
+        Box::new(self)
     }
 
     /// Attach a related location.
-    pub fn with_note(mut self, note: DiagnosticNote) -> Self {
+    pub fn with_note(mut self, note: DiagnosticNote) -> Box<Self> {
         self.notes.push(note);
-        self
+        Box::new(self)
     }
 
     /// The diagnostic rendered for a human reader.

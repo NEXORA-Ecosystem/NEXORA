@@ -244,7 +244,7 @@ async fn reload_events(
 }
 
 /// Recompile once before the first request, so `/app.js` is never stale.
-pub fn compile_initial(project: &Path) -> Result<DevBundle, crate::diagnostic::Diagnostic> {
+pub fn compile_initial(project: &Path) -> crate::diagnostic::DiagnosticResult<DevBundle> {
     dev::build(project)
 }
 
@@ -289,7 +289,7 @@ fn escape_html(text: &str) -> String {
 }
 
 /// Awaitable wrapper so tests can start the server on an ephemeral port.
-pub async fn serve_forever(config: DevConfig) -> Result<(), crate::diagnostic::Diagnostic> {
+pub async fn serve_forever(config: DevConfig) -> crate::diagnostic::DiagnosticResult<()> {
     let project = std::env::current_dir().map_err(|e| {
         crate::diagnostic::Diagnostic::error("NXL12004", e.to_string(), Default::default())
     })?;
@@ -300,7 +300,7 @@ pub async fn serve_forever(config: DevConfig) -> Result<(), crate::diagnostic::D
 pub async fn serve_in(
     project: PathBuf,
     config: DevConfig,
-) -> Result<(), crate::diagnostic::Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<()> {
     use std::net::SocketAddr;
 
     let bundle = compile_initial(&project)?;

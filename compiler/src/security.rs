@@ -317,6 +317,26 @@ pub fn redact(input: &str) -> String {
     out
 }
 
+/// Redact likely-secret values and database SQL fragments before logging an
+/// internal diagnostic. The client still receives the deliberately generic
+/// internal response; this protects server-side diagnostics.
+pub fn redact_diagnostic(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for line in input.lines() {
+        let mut redacted = redact(line);
+        let lower = redacted.to_lowercase();
+        if let Some(position) = lower.find("sql error:") {
+            let marker = "sql error:";
+            let end = position + marker.len();
+            redacted.truncate(end);
+            redacted.push_str(": [SQL REDACTED]");
+        }
+        out.push_str(&redacted);
+        out.push('\n');
+    }
+    out
+}
+
 // ── Secure headers ────────────────────────────────────────────────────
 
 /// Headers a production NXL app should set on every response.

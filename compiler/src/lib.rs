@@ -8,8 +8,8 @@ pub mod dev;
 pub mod devserver;
 pub mod diagnostic;
 pub mod ffi;
-pub mod hir;
 pub mod handler;
+pub mod hir;
 pub mod html;
 pub mod ide;
 pub mod lexer;
@@ -33,17 +33,16 @@ pub mod vm;
 pub mod wasm_backend;
 pub mod web;
 
-use diagnostic::Diagnostic;
 use nir::Module;
 use parser::Parser;
 use source::SourceFile;
 
-pub fn parse_source(source: &SourceFile) -> Result<ast::Program, Diagnostic> {
+pub fn parse_source(source: &SourceFile) -> crate::diagnostic::DiagnosticResult<ast::Program> {
     let tokens = lexer::lex(source)?;
     Parser::new(tokens).parse()
 }
 
-pub fn compile_to_nir(source: &SourceFile) -> Result<Module, Diagnostic> {
+pub fn compile_to_nir(source: &SourceFile) -> crate::diagnostic::DiagnosticResult<Module> {
     let program = parse_source(source)?;
     let hir = hir::analyze(&program, source.name.clone())?;
     nir::lower_hir(&hir)

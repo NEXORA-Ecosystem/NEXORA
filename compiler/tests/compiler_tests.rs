@@ -3220,7 +3220,7 @@ mod cli_tests {
         let source = SourceFile::new("main.nxl", "let x = 1;\nlet y = 2;\n");
         let diagnostic = Diagnostic::error("NXL2001", "example failure", Span::new(15, 16))
             .with_help("try this instead");
-        let error = CliError::from_diagnostic_at(diagnostic, &source);
+        let error = CliError::from_diagnostic_at(*diagnostic, &source);
         assert_eq!(error.line, Some(2));
         assert_eq!(error.column, Some(5));
 
@@ -3270,7 +3270,7 @@ mod cli_tests {
         let result = cmd_check(&tmp, Some(file.to_str().unwrap()));
         fs::remove_dir_all(&tmp).ok();
 
-        let error = result.err().expect("the bad file must fail to compile");
+        let error = result.expect_err("the bad file must fail to compile");
         assert_eq!(error.code, "NXL2004");
         assert_eq!(error.severity, "error");
         assert_eq!(error.file.as_deref(), Some(file.to_str().unwrap()));
@@ -3294,7 +3294,7 @@ mod cli_tests {
 
         let source = SourceFile::new("main.nxl", "let x = 1;\n");
         let located = CliError::from_diagnostic_at(
-            Diagnostic::error("NXL2004", "unknown type 'Imaginary'", Span::new(0, 3)),
+            *Diagnostic::error("NXL2004", "unknown type 'Imaginary'", Span::new(0, 3)),
             &source,
         );
         assert_eq!(

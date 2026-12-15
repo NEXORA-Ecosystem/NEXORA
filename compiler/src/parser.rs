@@ -18,7 +18,7 @@ impl Parser {
         Self { tokens, current: 0 }
     }
 
-    pub fn parse(mut self) -> Result<Program, Diagnostic> {
+    pub fn parse(mut self) -> crate::diagnostic::DiagnosticResult<Program> {
         let mut statements = Vec::new();
         while !self.check(&TokenKind::Eof) {
             statements.push(self.statement()?);
@@ -26,7 +26,7 @@ impl Parser {
         Ok(Program { statements })
     }
 
-    pub fn parse_expression_only(mut self) -> Result<Expression, Diagnostic> {
+    pub fn parse_expression_only(mut self) -> crate::diagnostic::DiagnosticResult<Expression> {
         let expression = self.expression()?;
         if !self.check(&TokenKind::Eof) {
             let token = self.peek().clone();
@@ -35,7 +35,7 @@ impl Parser {
         Ok(expression)
     }
 
-    fn statement(&mut self) -> Result<Statement, Diagnostic> {
+    fn statement(&mut self) -> crate::diagnostic::DiagnosticResult<Statement> {
         if self.matches(&TokenKind::Export) {
             let statement = self.statement()?;
             return Ok(Statement::Export(Box::new(statement)));
@@ -195,7 +195,7 @@ impl Parser {
         Ok(Statement::Expression(expression))
     }
 
-    fn variable_declaration(&mut self) -> Result<Statement, Diagnostic> {
+    fn variable_declaration(&mut self) -> crate::diagnostic::DiagnosticResult<Statement> {
         let keyword = self.previous().clone();
         let is_const = keyword.kind == TokenKind::Const;
         let is_mut = self.matches(&TokenKind::Mut);
@@ -248,7 +248,7 @@ impl Parser {
         is_async: bool,
         allow_name: bool,
         allow_expression_body: bool,
-    ) -> Result<Function, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<Function> {
         let start = self.previous().span;
         let name = if allow_name && !self.check(&TokenKind::LeftParen) {
             Some(self.expect_identifier("expected function name")?)
@@ -308,7 +308,7 @@ impl Parser {
         })
     }
 
-    fn parameters(&mut self) -> Result<Vec<Parameter>, Diagnostic> {
+    fn parameters(&mut self) -> crate::diagnostic::DiagnosticResult<Vec<Parameter>> {
         let mut parameters = Vec::new();
         if self.check(&TokenKind::RightParen) {
             return Ok(parameters);
@@ -336,7 +336,7 @@ impl Parser {
         Ok(parameters)
     }
 
-    fn where_clause(&mut self) -> Result<Vec<GenericConstraint>, Diagnostic> {
+    fn where_clause(&mut self) -> crate::diagnostic::DiagnosticResult<Vec<GenericConstraint>> {
         if !self.matches(&TokenKind::Where) {
             return Ok(Vec::new());
         }
@@ -365,7 +365,7 @@ impl Parser {
         Ok(constraints)
     }
 
-    fn type_parameters(&mut self) -> Result<Vec<String>, Diagnostic> {
+    fn type_parameters(&mut self) -> crate::diagnostic::DiagnosticResult<Vec<String>> {
         if !self.matches(&TokenKind::Less) {
             return Ok(Vec::new());
         }
@@ -392,7 +392,10 @@ impl Parser {
         Ok(parameters)
     }
 
-    fn type_declaration(&mut self, kind: DeclarationKind) -> Result<TypeDeclaration, Diagnostic> {
+    fn type_declaration(
+        &mut self,
+        kind: DeclarationKind,
+    ) -> crate::diagnostic::DiagnosticResult<TypeDeclaration> {
         let start = self.previous().span;
         let name = self.expect_identifier("expected type declaration name")?;
         let type_parameters = self.type_parameters()?;
@@ -512,7 +515,7 @@ impl Parser {
         })
     }
 
-    fn impl_block(&mut self) -> Result<Statement, Diagnostic> {
+    fn impl_block(&mut self) -> crate::diagnostic::DiagnosticResult<Statement> {
         let start = self.previous().span;
         let first_name = self.qualified_type_name("expected trait or type name after 'impl'")?;
         // The head may carry a type list: `impl Repository<Int> for Repo`
@@ -547,7 +550,7 @@ impl Parser {
         }))
     }
 
-    fn import_declaration(&mut self) -> Result<Statement, Diagnostic> {
+    fn import_declaration(&mut self) -> crate::diagnostic::DiagnosticResult<Statement> {
         let start = self.previous().span;
         let path = self.path()?;
         let alias = if self.matches(&TokenKind::As) {
@@ -564,7 +567,7 @@ impl Parser {
         })
     }
 
-    fn selective_import(&mut self) -> Result<Statement, Diagnostic> {
+    fn selective_import(&mut self) -> crate::diagnostic::DiagnosticResult<Statement> {
         let start = self.previous().span;
         let path = self.path()?;
         self.consume(&TokenKind::Import, "expected 'import' after module path")?;
@@ -584,7 +587,7 @@ impl Parser {
         })
     }
 
-    fn path(&mut self) -> Result<Vec<String>, Diagnostic> {
+    fn path(&mut self) -> crate::diagnostic::DiagnosticResult<Vec<String>> {
         let mut path = vec![self.expect_identifier("expected path name")?];
         while self.type_path_separator().is_some() {
             path.push(self.expect_identifier("expected name after path separator")?);
@@ -610,7 +613,10 @@ impl Parser {
     /// A possibly qualified type name (`Box`, `app.math.Box`, `app::math.Box`)
     /// without generic arguments. Used where a single nominal target is
     /// expected, such as the head of an `impl` block.
-    fn qualified_type_name(&mut self, message: &str) -> Result<String, Diagnostic> {
+    fn qualified_type_name(
+        &mut self,
+        message: &str,
+    ) -> crate::diagnostic::DiagnosticResult<String> {
         let mut name = self.expect_identifier(message)?;
         while let Some(separator) = self.type_path_separator() {
             name.push_str(separator);
@@ -621,7 +627,7 @@ impl Parser {
 
     /// Parse `extern "lib" { fn name(a: Int) -> Int [as "symbol"]; ... }`.
     /// Only the C ABI (`extern "C"` implied) exists in v1; there is no body.
-    fn extern_block(&mut self) -> Result<Statement, Diagnostic> {
+    fn extern_block(&mut self) -> crate::diagnostic::DiagnosticResult<Statement> {
         let start = self.previous().span;
         // The linked library: a string literal. We intentionally do not accept
         // a calling-convention tag here; the C ABI is the only one implemented.
@@ -661,7 +667,7 @@ impl Parser {
     }
 
     /// Parse one `fn name(params) -> Ret [as "symbol"];` inside an extern block.
-    fn extern_function(&mut self) -> Result<ExternFunction, Diagnostic> {
+    fn extern_function(&mut self) -> crate::diagnostic::DiagnosticResult<ExternFunction> {
         let start = self.previous().span;
         self.consume(&TokenKind::Fn, "expected 'fn' in extern block")?;
         let name = self.expect_identifier("expected extern function name")?;
@@ -717,7 +723,7 @@ impl Parser {
         })
     }
 
-    fn if_statement(&mut self) -> Result<Statement, Diagnostic> {
+    fn if_statement(&mut self) -> crate::diagnostic::DiagnosticResult<Statement> {
         let start = self.previous().span;
         let condition = self.expression()?;
         let then_block = self.block()?;
@@ -741,7 +747,7 @@ impl Parser {
         })
     }
 
-    fn for_statement(&mut self) -> Result<Statement, Diagnostic> {
+    fn for_statement(&mut self) -> crate::diagnostic::DiagnosticResult<Statement> {
         let start = self.previous().span;
         let binding = self.expect_identifier("expected loop binding")?;
         self.consume(&TokenKind::In, "expected 'in' after loop binding")?;
@@ -755,7 +761,7 @@ impl Parser {
         })
     }
 
-    fn while_statement(&mut self) -> Result<Statement, Diagnostic> {
+    fn while_statement(&mut self) -> crate::diagnostic::DiagnosticResult<Statement> {
         let start = self.previous().span;
         let condition = self.expression()?;
         let body = self.block()?;
@@ -766,7 +772,7 @@ impl Parser {
         })
     }
 
-    fn try_statement(&mut self) -> Result<Statement, Diagnostic> {
+    fn try_statement(&mut self) -> crate::diagnostic::DiagnosticResult<Statement> {
         let start = self.previous().span;
         let body = self.block()?;
         let mut catches = Vec::new();
@@ -807,7 +813,7 @@ impl Parser {
         })
     }
 
-    fn match_statement(&mut self) -> Result<Statement, Diagnostic> {
+    fn match_statement(&mut self) -> crate::diagnostic::DiagnosticResult<Statement> {
         let start = self.previous().span;
         let value = self.expression()?;
         let cases = self.match_cases()?;
@@ -819,7 +825,7 @@ impl Parser {
         })
     }
 
-    fn match_cases(&mut self) -> Result<Vec<MatchCase>, Diagnostic> {
+    fn match_cases(&mut self) -> crate::diagnostic::DiagnosticResult<Vec<MatchCase>> {
         self.consume(&TokenKind::LeftBrace, "expected '{' before match cases")?;
         let mut cases = Vec::new();
         while !self.check(&TokenKind::RightBrace) && !self.check(&TokenKind::Eof) {
@@ -858,7 +864,7 @@ impl Parser {
         Ok(cases)
     }
 
-    fn pattern(&mut self) -> Result<Pattern, Diagnostic> {
+    fn pattern(&mut self) -> crate::diagnostic::DiagnosticResult<Pattern> {
         let mut alternatives = vec![self.pattern_primary()?];
         while self.matches(&TokenKind::Pipe) {
             alternatives.push(self.pattern_primary()?);
@@ -878,7 +884,7 @@ impl Parser {
         }
     }
 
-    fn pattern_primary(&mut self) -> Result<Pattern, Diagnostic> {
+    fn pattern_primary(&mut self) -> crate::diagnostic::DiagnosticResult<Pattern> {
         let token = self.advance().clone();
         let kind = match token.kind {
             TokenKind::Integer(value) => PatternKind::Literal(Box::new(
@@ -934,7 +940,10 @@ impl Parser {
         })
     }
 
-    fn pattern_list(&mut self, closing: &TokenKind) -> Result<Vec<Pattern>, Diagnostic> {
+    fn pattern_list(
+        &mut self,
+        closing: &TokenKind,
+    ) -> crate::diagnostic::DiagnosticResult<Vec<Pattern>> {
         let mut patterns = Vec::new();
         if !self.check(closing) {
             loop {
@@ -948,12 +957,12 @@ impl Parser {
         Ok(patterns)
     }
 
-    fn block(&mut self) -> Result<Block, Diagnostic> {
+    fn block(&mut self) -> crate::diagnostic::DiagnosticResult<Block> {
         let start = self.consume(&TokenKind::LeftBrace, "expected '{'")?.span;
         self.block_after_open(start)
     }
 
-    fn block_after_open(&mut self, start: Span) -> Result<Block, Diagnostic> {
+    fn block_after_open(&mut self, start: Span) -> crate::diagnostic::DiagnosticResult<Block> {
         let mut statements = Vec::new();
         while !self.check(&TokenKind::RightBrace) && !self.check(&TokenKind::Eof) {
             statements.push(self.statement()?);
@@ -965,7 +974,7 @@ impl Parser {
         })
     }
 
-    fn type_annotation(&mut self) -> Result<String, Diagnostic> {
+    fn type_annotation(&mut self) -> crate::diagnostic::DiagnosticResult<String> {
         if self.matches(&TokenKind::Ampersand) {
             let mutable = self.matches(&TokenKind::Mut);
             let inner = self.type_annotation()?;
@@ -1015,11 +1024,11 @@ impl Parser {
         Ok(name)
     }
 
-    fn expression(&mut self) -> Result<Expression, Diagnostic> {
+    fn expression(&mut self) -> crate::diagnostic::DiagnosticResult<Expression> {
         self.assignment()
     }
 
-    fn assignment(&mut self) -> Result<Expression, Diagnostic> {
+    fn assignment(&mut self) -> crate::diagnostic::DiagnosticResult<Expression> {
         let target = self.conditional()?;
         let operator = match self.peek().kind {
             TokenKind::Equal => Some(AssignmentOperator::Assign),
@@ -1048,7 +1057,7 @@ impl Parser {
         Ok(target)
     }
 
-    fn conditional(&mut self) -> Result<Expression, Diagnostic> {
+    fn conditional(&mut self) -> crate::diagnostic::DiagnosticResult<Expression> {
         let condition = self.logical_or()?;
         if self.matches(&TokenKind::Question) {
             let then_value = self.expression()?;
@@ -1067,7 +1076,7 @@ impl Parser {
         Ok(condition)
     }
 
-    fn logical_or(&mut self) -> Result<Expression, Diagnostic> {
+    fn logical_or(&mut self) -> crate::diagnostic::DiagnosticResult<Expression> {
         self.binary(
             Self::logical_and,
             &[
@@ -1077,7 +1086,7 @@ impl Parser {
         )
     }
 
-    fn logical_and(&mut self) -> Result<Expression, Diagnostic> {
+    fn logical_and(&mut self) -> crate::diagnostic::DiagnosticResult<Expression> {
         self.binary(
             Self::equality,
             &[
@@ -1087,28 +1096,28 @@ impl Parser {
         )
     }
 
-    fn bitwise_or(&mut self) -> Result<Expression, Diagnostic> {
+    fn bitwise_or(&mut self) -> crate::diagnostic::DiagnosticResult<Expression> {
         self.binary(
             Self::bitwise_xor,
             &[(TokenKind::Pipe, BinaryOperator::BitOr)],
         )
     }
 
-    fn bitwise_xor(&mut self) -> Result<Expression, Diagnostic> {
+    fn bitwise_xor(&mut self) -> crate::diagnostic::DiagnosticResult<Expression> {
         self.binary(
             Self::bitwise_and,
             &[(TokenKind::Caret, BinaryOperator::BitXor)],
         )
     }
 
-    fn bitwise_and(&mut self) -> Result<Expression, Diagnostic> {
+    fn bitwise_and(&mut self) -> crate::diagnostic::DiagnosticResult<Expression> {
         self.binary(
             Self::comparison,
             &[(TokenKind::Ampersand, BinaryOperator::BitAnd)],
         )
     }
 
-    fn equality(&mut self) -> Result<Expression, Diagnostic> {
+    fn equality(&mut self) -> crate::diagnostic::DiagnosticResult<Expression> {
         self.binary(
             Self::bitwise_or,
             &[
@@ -1118,7 +1127,7 @@ impl Parser {
         )
     }
 
-    fn comparison(&mut self) -> Result<Expression, Diagnostic> {
+    fn comparison(&mut self) -> crate::diagnostic::DiagnosticResult<Expression> {
         self.binary(
             Self::shift,
             &[
@@ -1133,7 +1142,7 @@ impl Parser {
         )
     }
 
-    fn shift(&mut self) -> Result<Expression, Diagnostic> {
+    fn shift(&mut self) -> crate::diagnostic::DiagnosticResult<Expression> {
         self.binary(
             Self::term,
             &[
@@ -1143,7 +1152,7 @@ impl Parser {
         )
     }
 
-    fn term(&mut self) -> Result<Expression, Diagnostic> {
+    fn term(&mut self) -> crate::diagnostic::DiagnosticResult<Expression> {
         self.binary(
             Self::factor,
             &[
@@ -1153,7 +1162,7 @@ impl Parser {
         )
     }
 
-    fn factor(&mut self) -> Result<Expression, Diagnostic> {
+    fn factor(&mut self) -> crate::diagnostic::DiagnosticResult<Expression> {
         self.binary(
             Self::unary,
             &[
@@ -1166,9 +1175,9 @@ impl Parser {
 
     fn binary(
         &mut self,
-        next: fn(&mut Self) -> Result<Expression, Diagnostic>,
+        next: fn(&mut Self) -> crate::diagnostic::DiagnosticResult<Expression>,
         operators: &[(TokenKind, BinaryOperator)],
-    ) -> Result<Expression, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<Expression> {
         let mut expression = next(self)?;
         while let Some(operator) = operators
             .iter()
@@ -1189,7 +1198,7 @@ impl Parser {
         Ok(expression)
     }
 
-    fn unary(&mut self) -> Result<Expression, Diagnostic> {
+    fn unary(&mut self) -> crate::diagnostic::DiagnosticResult<Expression> {
         let operator = match self.peek().kind {
             TokenKind::Minus => Some(UnaryOperator::Negate),
             TokenKind::Bang | TokenKind::Not => Some(UnaryOperator::Not),
@@ -1231,7 +1240,7 @@ impl Parser {
         self.postfix()
     }
 
-    fn postfix(&mut self) -> Result<Expression, Diagnostic> {
+    fn postfix(&mut self) -> crate::diagnostic::DiagnosticResult<Expression> {
         let mut expression = self.primary()?;
         let mut pending_type_arguments: Option<Vec<String>> = None;
         loop {
@@ -1334,7 +1343,7 @@ impl Parser {
         Ok(expression)
     }
 
-    fn primary(&mut self) -> Result<Expression, Diagnostic> {
+    fn primary(&mut self) -> crate::diagnostic::DiagnosticResult<Expression> {
         if self.check(&TokenKind::Eof) {
             let token = self.peek().clone();
             return Err(self.error_at(&token, "expected an expression"));
@@ -1418,7 +1427,7 @@ impl Parser {
         }
     }
 
-    fn parenthesized(&mut self, start: Span) -> Result<Expression, Diagnostic> {
+    fn parenthesized(&mut self, start: Span) -> crate::diagnostic::DiagnosticResult<Expression> {
         if self.matches(&TokenKind::RightParen) {
             return Ok(Expression {
                 kind: ExpressionKind::Tuple(Vec::new()),
@@ -1447,7 +1456,7 @@ impl Parser {
         })
     }
 
-    fn array_literal(&mut self, start: Span) -> Result<Expression, Diagnostic> {
+    fn array_literal(&mut self, start: Span) -> crate::diagnostic::DiagnosticResult<Expression> {
         let mut items = Vec::new();
         if !self.check(&TokenKind::RightBracket) {
             loop {
@@ -1464,7 +1473,10 @@ impl Parser {
         })
     }
 
-    fn map_or_set_literal(&mut self, start: Span) -> Result<Expression, Diagnostic> {
+    fn map_or_set_literal(
+        &mut self,
+        start: Span,
+    ) -> crate::diagnostic::DiagnosticResult<Expression> {
         let mut entries = Vec::new();
         let mut items = Vec::new();
         let mut is_map = self.check(&TokenKind::RightBrace);
@@ -1511,7 +1523,11 @@ impl Parser {
         }
     }
 
-    fn object_literal(&mut self, type_name: String, start: Span) -> Result<Expression, Diagnostic> {
+    fn object_literal(
+        &mut self,
+        type_name: String,
+        start: Span,
+    ) -> crate::diagnostic::DiagnosticResult<Expression> {
         self.consume(&TokenKind::LeftBrace, "expected '{' for object literal")?;
         let mut fields = Vec::new();
         while !self.check(&TokenKind::RightBrace) && !self.check(&TokenKind::Eof) {
@@ -1533,7 +1549,7 @@ impl Parser {
         &mut self,
         start: Span,
         is_async: bool,
-    ) -> Result<Expression, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<Expression> {
         let function = self.function(is_async, false, true)?;
         let span = start.join(function.span);
         Ok(Expression {
@@ -1546,7 +1562,7 @@ impl Parser {
         &self,
         parts: Vec<TokenStringPart>,
         span: Span,
-    ) -> Result<Expression, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<Expression> {
         let mut string_parts = Vec::with_capacity(parts.len());
         for part in parts {
             match part {
@@ -1565,7 +1581,7 @@ impl Parser {
         })
     }
 
-    fn new_expression(&mut self, start: Span) -> Result<Expression, Diagnostic> {
+    fn new_expression(&mut self, start: Span) -> crate::diagnostic::DiagnosticResult<Expression> {
         let type_name = self.expect_identifier("expected type name after 'new'")?;
         self.consume(&TokenKind::LeftParen, "expected '(' after type name")?;
         let mut arguments = Vec::new();
@@ -1594,7 +1610,7 @@ impl Parser {
         Expression { kind, span }
     }
 
-    fn expect_identifier(&mut self, message: &str) -> Result<String, Diagnostic> {
+    fn expect_identifier(&mut self, message: &str) -> crate::diagnostic::DiagnosticResult<String> {
         let token = self.advance().clone();
         match token.kind {
             TokenKind::Identifier(name) => Ok(name),
@@ -1613,7 +1629,11 @@ impl Parser {
             || self.check(&TokenKind::Eof)
     }
 
-    fn consume(&mut self, kind: &TokenKind, message: &str) -> Result<&Token, Diagnostic> {
+    fn consume(
+        &mut self,
+        kind: &TokenKind,
+        message: &str,
+    ) -> crate::diagnostic::DiagnosticResult<&Token> {
         if self.check(kind) {
             Ok(self.advance())
         } else {
@@ -1622,7 +1642,7 @@ impl Parser {
         }
     }
 
-    fn consume_type_greater(&mut self, message: &str) -> Result<(), Diagnostic> {
+    fn consume_type_greater(&mut self, message: &str) -> crate::diagnostic::DiagnosticResult<()> {
         if self.matches(&TokenKind::Greater) {
             return Ok(());
         }
@@ -1699,7 +1719,7 @@ impl Parser {
         }
         let saved_tokens = self.tokens.clone();
         let saved_current = self.current;
-        let parsed = (|| -> Result<Vec<String>, Diagnostic> {
+        let parsed = (|| -> crate::diagnostic::DiagnosticResult<Vec<String>> {
             self.consume(&TokenKind::Less, "expected '<'")?;
             let mut arguments = Vec::new();
             loop {
@@ -1757,7 +1777,7 @@ impl Parser {
         &self.tokens[self.current - 1]
     }
 
-    fn error_at(&self, token: &Token, message: &str) -> Diagnostic {
+    fn error_at(&self, token: &Token, message: &str) -> Box<Diagnostic> {
         Diagnostic::error("NXL1001", message, token.span)
     }
 }

@@ -1007,10 +1007,7 @@ mod project_tests {
         dir
     }
 
-    fn run_entry(
-        dir: &Path,
-        rel: &str,
-    ) -> Result<Vec<String>, nxl_compiler::diagnostic::Diagnostic> {
+    fn run_entry(dir: &Path, rel: &str) -> nxl_compiler::diagnostic::DiagnosticResult<Vec<String>> {
         let entry = dir.join(rel);
         let module = nxl_compiler::project::compile_project(&entry)?;
         nxl_compiler::vm::execute(&module).map(|result| result.output)
@@ -1930,4 +1927,24 @@ fn rust_backend_rejects_stdlib_calls() {
     let diagnostic = nxl_compiler::backend::compile_native(&source)
         .expect_err("Rust backend must reject stdlib");
     assert_eq!(diagnostic.code, "NXL2007");
+}
+
+#[test]
+fn js_and_rust_backends_agree_that_vm_only_backend_capabilities_are_unsupported() {
+    // Both non-VM backends reject VM-only capabilities with the same
+    // diagnostic code, even when the VM accepts them.
+    let source = SourceFile::new(
+        "stdlib_db_vm.nxl",
+        "import std.db;\nlet handle = std.db.open(\"database/db.sqlite\");\n",
+    );
+    let module = compile_to_nir(&source).expect("the VM target must accept std::db");
+    assert!(!module.functions.is_empty());
+
+    let js_diagnostic = nxl_compiler::backend::compile_js(&source)
+        .expect_err("the JavaScript backend must reject std::db");
+    assert_eq!(js_diagnostic.code, "NXL2007");
+
+    let native_diagnostic = nxl_compiler::backend::compile_native(&source)
+        .expect_err("the Rust backend must reject std::db");
+    assert_eq!(native_diagnostic.code, "NXL2007");
 }

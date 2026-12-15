@@ -51,7 +51,13 @@ impl ConcurrencyError {
     }
 
     pub fn into_diagnostic(self) -> Diagnostic {
-        Diagnostic::error(self.code, self.message, Span::default())
+        Diagnostic::plain_error(self.code, self.message, Span::default())
+    }
+}
+
+impl From<ConcurrencyError> for Box<Diagnostic> {
+    fn from(e: ConcurrencyError) -> Self {
+        Box::new(Diagnostic::from(e))
     }
 }
 

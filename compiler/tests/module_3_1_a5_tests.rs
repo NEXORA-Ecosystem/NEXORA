@@ -51,7 +51,7 @@ fn compile_ok(name: &str, source: &str) -> Module {
 /// The diagnostic of a program the language refuses. The program is never
 /// lowered, so nothing of it can run.
 fn compile_err(name: &str, source: &str) -> nxl_compiler::diagnostic::Diagnostic {
-    compile_to_nir(&SourceFile::new(name, source)).expect_err("program should be rejected")
+    *compile_to_nir(&SourceFile::new(name, source)).expect_err("program should be rejected")
 }
 
 /// The diagnostic of a construct the language refuses, checked by code and by

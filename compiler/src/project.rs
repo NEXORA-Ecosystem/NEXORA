@@ -93,13 +93,20 @@ pub fn load_project(
     entry_path: &str,
     entry_text: &str,
     entry_name: &str,
-) -> Result<Vec<ProjectModule>, Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<Vec<ProjectModule>> {
     let (modules, diagnostics) =
         load_project_collecting(base_dir, entry_path, entry_text, entry_name)?;
     match diagnostics.into_iter().next() {
-        Some(diagnostic) => Err(diagnostic),
+        Some(diagnostic) => Err(Box::new(diagnostic)),
         None => Ok(modules),
     }
+}
+
+struct LoadState<'a> {
+    modules: &'a mut Vec<ProjectModule>,
+    loaded: &'a mut HashSet<String>,
+    in_stack: &'a mut Vec<String>,
+    diagnostics: &'a mut Vec<Diagnostic>,
 }
 
 /// Load the project and return every parse diagnostic it produced, not only
@@ -109,7 +116,7 @@ pub fn load_project_collecting(
     entry_path: &str,
     entry_text: &str,
     entry_name: &str,
-) -> Result<(Vec<ProjectModule>, Vec<Diagnostic>), Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<(Vec<ProjectModule>, Vec<Diagnostic>)> {
     let mut modules = Vec::new();
     let mut loaded: HashSet<String> = HashSet::new();
     let mut in_stack: Vec<String> = Vec::new();
@@ -119,10 +126,12 @@ pub fn load_project_collecting(
         entry_path,
         entry_text,
         entry_name,
-        &mut modules,
-        &mut loaded,
-        &mut in_stack,
-        &mut diagnostics,
+        &mut LoadState {
+            modules: &mut modules,
+            loaded: &mut loaded,
+            in_stack: &mut in_stack,
+            diagnostics: &mut diagnostics,
+        },
     )?;
     Ok((modules, diagnostics))
 }
@@ -132,16 +141,13 @@ fn load_module(
     dotted: &str,
     text: &str,
     source_name: &str,
-    modules: &mut Vec<ProjectModule>,
-    loaded: &mut HashSet<String>,
-    in_stack: &mut Vec<String>,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<(), Diagnostic> {
-    if loaded.contains(dotted) {
+    state: &mut LoadState<'_>,
+) -> crate::diagnostic::DiagnosticResult<()> {
+    if state.loaded.contains(dotted) {
         return Ok(());
     }
-    if in_stack.iter().any(|entry| entry == dotted) {
-        let mut chain = in_stack.clone();
+    if state.in_stack.iter().any(|entry| entry == dotted) {
+        let mut chain = state.in_stack.clone();
         chain.push(dotted.to_owned());
         return Err(Diagnostic::error(
             "NXL2002",
@@ -149,7 +155,7 @@ fn load_module(
             Span::default(),
         ));
     }
-    in_stack.push(dotted.to_owned());
+    state.in_stack.push(dotted.to_owned());
     let source = SourceFile::new(source_name, text);
     // A parse error belongs to the file it was raised in: recording the file
     // here is what lets the diagnostic point at the right place. A file that
@@ -158,9 +164,11 @@ fn load_module(
     let program = match crate::parse_source(&source) {
         Ok(program) => program,
         Err(diagnostic) => {
-            diagnostics.push(diagnostic.with_file(source_name.to_owned()));
-            in_stack.pop();
-            loaded.insert(dotted.to_owned());
+            state
+                .diagnostics
+                .push(*diagnostic.with_file(source_name.to_owned()));
+            state.in_stack.pop();
+            state.loaded.insert(dotted.to_owned());
             return Ok(());
         }
     };
@@ -168,28 +176,19 @@ fn load_module(
         let path = match &import {
             ModuleImport::Whole { path, .. } | ModuleImport::Selected { path, .. } => path.clone(),
         };
-        if loaded.contains(&path) {
+        if state.loaded.contains(&path) {
             continue;
         }
         let file = module_file(base_dir, &path);
         // Missing files are tolerated (use sites fail with NXL2002).
         if let Ok(text) = std::fs::read_to_string(&file) {
             let name = file.to_string_lossy().into_owned();
-            load_module(
-                base_dir,
-                &path,
-                &text,
-                &name,
-                modules,
-                loaded,
-                in_stack,
-                diagnostics,
-            )?;
+            load_module(base_dir, &path, &text, &name, state)?;
         }
     }
-    in_stack.pop();
-    loaded.insert(dotted.to_owned());
-    modules.push(ProjectModule {
+    state.in_stack.pop();
+    state.loaded.insert(dotted.to_owned());
+    state.modules.push(ProjectModule {
         path: dotted.to_owned(),
         program,
         source_name: source_name.to_owned(),
@@ -358,7 +357,7 @@ pub(crate) fn is_stdlib_module(dotted: &str) -> bool {
 }
 
 /// A module's `module` declaration must name the module's own path.
-fn validate_module_declaration(module: &ProjectModule) -> Result<(), Diagnostic> {
+fn validate_module_declaration(module: &ProjectModule) -> crate::diagnostic::DiagnosticResult<()> {
     for statement in &module.program.statements {
         if let Statement::Module { path, span } = statement {
             let written = path.join(".");
@@ -371,6 +370,7 @@ fn validate_module_declaration(module: &ProjectModule) -> Result<(), Diagnostic>
                 .with_help("remove the module declaration; the entry file is the root namespace"));
             }
             if written != module.path {
+                let expected_file = format!("{}.nxl", module.path.replace('.', "/"));
                 return Err(Diagnostic::error(
                     "NXL2002",
                     format!(
@@ -381,8 +381,7 @@ fn validate_module_declaration(module: &ProjectModule) -> Result<(), Diagnostic>
                 )
                 .with_help(format!(
                     "declare `module {};` or move the file to {}",
-                    module.path,
-                    format!("{}.nxl", module.path.replace('.', "/"))
+                    module.path, expected_file
                 )));
             }
         }
@@ -395,7 +394,7 @@ fn validate_module_declaration(module: &ProjectModule) -> Result<(), Diagnostic>
 /// shadowing a declaration in the importing file, no selecting a name that the
 /// imported module does not declare, and `module` declarations matching their
 /// file path.
-fn validate_module_names(modules: &[ProjectModule]) -> Result<(), Diagnostic> {
+fn validate_module_names(modules: &[ProjectModule]) -> crate::diagnostic::DiagnosticResult<()> {
     let declared = modules
         .iter()
         .map(|module| {
@@ -521,7 +520,9 @@ fn validate_module_names(modules: &[ProjectModule]) -> Result<(), Diagnostic> {
 }
 
 /// Compile an already-loaded module set to NIR.
-pub fn compile_modules(modules: &mut [ProjectModule]) -> Result<crate::nir::Module, Diagnostic> {
+pub fn compile_modules(
+    modules: &mut [ProjectModule],
+) -> crate::diagnostic::DiagnosticResult<crate::nir::Module> {
     for module in modules.iter_mut() {
         qualify_module_items(module);
     }
@@ -700,7 +701,9 @@ fn module_context(
 /// Read the entry file and compile the whole project to NIR.
 /// `entry_file` is the entry source path; its parent directory is the
 /// module base and its dotted path is always the root namespace.
-pub fn compile_project(entry_file: &Path) -> Result<crate::nir::Module, Diagnostic> {
+pub fn compile_project(
+    entry_file: &Path,
+) -> crate::diagnostic::DiagnosticResult<crate::nir::Module> {
     let base = entry_file
         .parent()
         .map(Path::to_path_buf)
@@ -717,10 +720,10 @@ pub fn compile_project(entry_file: &Path) -> Result<crate::nir::Module, Diagnost
 pub fn compile_project_with_modules(
     entry_file: &Path,
     module_root: &Path,
-) -> Result<crate::nir::Module, Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<crate::nir::Module> {
     let (module, diagnostics) = compile_project_collecting(entry_file, module_root)?;
     match diagnostics.into_iter().next() {
-        Some(diagnostic) => Err(diagnostic),
+        Some(diagnostic) => Err(Box::new(diagnostic)),
         None => Ok(module.expect("a project without diagnostics has a module")),
     }
 }
@@ -734,7 +737,7 @@ pub fn compile_project_with_modules(
 pub fn compile_project_collecting(
     entry_file: &Path,
     module_root: &Path,
-) -> Result<(Option<crate::nir::Module>, Vec<Diagnostic>), Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<(Option<crate::nir::Module>, Vec<Diagnostic>)> {
     let text = std::fs::read_to_string(entry_file).map_err(|e| {
         Diagnostic::error(
             "NXL12006",

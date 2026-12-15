@@ -872,7 +872,7 @@ fn decode_unary_op(b: u8) -> Result<UnaryOp, String> {
 // ── NIR → Bytecode compiler ───────────────────────────────────────────────────
 
 /// Compile a NIR `Module` to a `CompiledProgram`.
-pub fn compile(module: &Module) -> Result<CompiledProgram, Diagnostic> {
+pub fn compile(module: &Module) -> crate::diagnostic::DiagnosticResult<CompiledProgram> {
     let mut chunks = Vec::new();
     for function in &module.functions {
         chunks.push(compile_function(function, &module.functions)?);
@@ -892,7 +892,7 @@ pub fn compile(module: &Module) -> Result<CompiledProgram, Diagnostic> {
 fn compile_function(
     function: &nir::Function,
     all_functions: &[nir::Function],
-) -> Result<Chunk, Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<Chunk> {
     let mut chunk = Chunk::new(
         function.name.clone(),
         function.parameters.len() as u32,
@@ -1036,7 +1036,7 @@ fn compile_instruction(
     patches: &mut Vec<(u32, BasicBlockId)>,
     _all_functions: &[nir::Function],
     loop_stack: &mut Vec<InlineLoop>,
-) -> Result<(), Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<()> {
     match instr {
         nir::Instruction::Parameter { .. } => {
             // Already handled — parameters are pre-assigned to slots.
@@ -1570,7 +1570,7 @@ fn compile_try(
     name_slots: &mut HashMap<String, u32>,
     next_slot: &mut u32,
     loop_stack: &mut Vec<InlineLoop>,
-) -> Result<(), Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<()> {
     let nir::Instruction::Try {
         body,
         catches,
@@ -1686,7 +1686,7 @@ fn compile_nested(
     name_slots: &mut HashMap<String, u32>,
     next_slot: &mut u32,
     loop_stack: &mut Vec<InlineLoop>,
-) -> Result<(), Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<()> {
     for instr in instrs {
         match instr {
             nir::Instruction::If {
@@ -3439,11 +3439,10 @@ impl Vm {
                     // A stepping session stops *before* the statement at
                     // this span executes, so the snapshot shows the state
                     // that is about to run it (locals, call stack, output).
-                    if self.step.is_some() {
+                    if let Some(policy) = self.step.as_ref() {
                         if let Some(frame) = self.frames.get_mut(frame_idx) {
                             frame.last_span = Some(s);
                         }
-                        let policy = self.step.as_ref().unwrap();
                         let line = policy.line_of(s.start);
                         let statement = self.statements;
                         let depth = self.frames.len();
@@ -3759,10 +3758,10 @@ fn eval_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Value, String> {
 pub enum VmFailure {
     /// The module could not be compiled to bytecode (a construct the VM does
     /// not implement). A caller may legitimately try another engine.
-    Unsupported(Diagnostic),
+    Unsupported(Box<Diagnostic>),
     /// The program compiled and ran, then raised or faulted. This is the
     /// program's own failure and must not be masked.
-    Runtime(Diagnostic),
+    Runtime(Box<Diagnostic>),
 }
 
 /// Compile and execute a module, keeping "the VM cannot run this" distinct from
@@ -3773,14 +3772,14 @@ pub fn try_execute(module: &Module) -> Result<VmResult, VmFailure> {
 }
 
 /// Compile a NIR module to bytecode and execute it in the VM.
-pub fn execute(module: &Module) -> Result<VmResult, Diagnostic> {
+pub fn execute(module: &Module) -> crate::diagnostic::DiagnosticResult<VmResult> {
     try_execute(module).map_err(|failure| match failure {
         VmFailure::Unsupported(diagnostic) | VmFailure::Runtime(diagnostic) => diagnostic,
     })
 }
 
 /// Execute a pre-compiled program in the VM.
-pub fn execute_program(program: &CompiledProgram) -> Result<VmResult, Diagnostic> {
+pub fn execute_program(program: &CompiledProgram) -> crate::diagnostic::DiagnosticResult<VmResult> {
     let output = Arc::new(Mutex::new(Vec::new()));
     let mut vm = Vm::with_output(Arc::new(program.clone()), Arc::clone(&output));
     let return_value = vm.run().map_err(|fault| match fault {
@@ -3820,25 +3819,25 @@ pub fn execute_handler(
     program: &Arc<CompiledProgram>,
     name: &str,
     args: Vec<Value>,
-) -> Result<VmResult, Diagnostic> {
+) -> Result<VmResult, Box<Diagnostic>> {
     let output = Arc::new(Mutex::new(Vec::new()));
     let mut vm = Vm::with_output(Arc::clone(program), Arc::clone(&output));
-    let return_value = vm
-        .call_function(name, args)
-        .map(|(ret, _)| ret)
-        .map_err(|fault| match fault {
-            VmFault::Throw(value) => Diagnostic::error(
-                "NXL9001",
-                format!("runtime error: {value}"),
-                Span::default(),
-            ),
-            VmFault::Fatal(message) => Diagnostic::error("NXL9001", message, Span::default()),
-            VmFault::DebugStop => Diagnostic::error(
-                "NXL9001",
-                "internal error: debugger stop outside a stepping session",
-                Span::default(),
-            ),
-        })?;
+    let return_value =
+        vm.call_function(name, args)
+            .map(|(ret, _)| ret)
+            .map_err(|fault| match fault {
+                VmFault::Throw(value) => Diagnostic::error(
+                    "NXL9001",
+                    format!("runtime error: {value}"),
+                    Span::default(),
+                ),
+                VmFault::Fatal(message) => Diagnostic::error("NXL9001", message, Span::default()),
+                VmFault::DebugStop => Diagnostic::error(
+                    "NXL9001",
+                    "internal error: debugger stop outside a stepping session",
+                    Span::default(),
+                ),
+            })?;
     let output = output.lock().map(|guard| guard.clone()).unwrap_or_default();
     Ok(VmResult::with_spans(output, return_value, vm.debug_spans))
 }
@@ -3998,7 +3997,7 @@ impl Vm {
 }
 
 /// Compile a NXL source file and execute it in the VM.
-pub fn run(source: &SourceFile) -> Result<VmResult, Diagnostic> {
+pub fn run(source: &SourceFile) -> crate::diagnostic::DiagnosticResult<VmResult> {
     let module = crate::compile_to_nir(source)?;
     execute(&module)
 }

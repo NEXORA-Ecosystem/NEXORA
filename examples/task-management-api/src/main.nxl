@@ -1,0 +1,5 @@
+/// Programme B Phase 3 demonstration entry point.
+/// The HTTP API is served with `nxlc serve`, not with `nxlc run`.
+fn main() {
+    print("NEXORA Task Management API: run `nxlc serve` from this project directory.");
+}

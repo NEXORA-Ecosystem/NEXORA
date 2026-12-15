@@ -105,7 +105,9 @@ fn status_of(head: &str) -> u16 {
 fn header_value(head: &str, name: &str) -> Option<String> {
     head.lines().find_map(|line| {
         let (key, value) = line.split_once(':')?;
-        key.trim().eq_ignore_ascii_case(name).then(|| value.trim().to_owned())
+        key.trim()
+            .eq_ignore_ascii_case(name)
+            .then(|| value.trim().to_owned())
     })
 }
 
@@ -368,7 +370,10 @@ fn a_route_with_both_page_and_handler_is_rejected() {
     )
     .unwrap();
     let error = nxl_compiler::web::Site::load(&dir).unwrap_err();
-    assert!(error.message.contains("both `page` and `handler`"), "{error}");
+    assert!(
+        error.message.contains("both `page` and `handler`"),
+        "{error}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -394,7 +399,10 @@ fn a_handler_that_is_not_nxl_is_rejected() {
     )
     .unwrap();
     let error = nxl_compiler::web::Site::load(&dir).unwrap_err();
-    assert!(error.message.contains("must be an `.nxl` program"), "{error}");
+    assert!(
+        error.message.contains("must be an `.nxl` program"),
+        "{error}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -496,6 +504,19 @@ fn the_openapi_description_marks_the_handler_route() {
 }
 
 #[test]
+fn a_wrong_method_on_a_handler_route_is_method_not_allowed() {
+    let dir = project_with(
+        "method_405_handler",
+        "GET",
+        "/api/learners",
+        "handlers/list.nxl",
+        LIST,
+    );
+    let (head, _body) = http_request(&dir, "POST", "/api/learners", &[], Some(""));
+    assert_eq!(status_of(&head), 405, "{head}");
+}
+
+#[test]
 fn the_server_binds_and_serves_other_routes_when_a_handler_cannot_compile() {
     // The server must bind even when a handler cannot compile: the route
     // answers at request time with a bare 500 instead, and /openapi.json
@@ -510,5 +531,3 @@ fn the_server_binds_and_serves_other_routes_when_a_handler_cannot_compile() {
     let (head, _body) = http_request(&dir, "GET", "/openapi.json", &[], None);
     assert_eq!(status_of(&head), 200, "{head}");
 }
-
-

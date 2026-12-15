@@ -51,9 +51,15 @@ impl fmt::Display for StdlibError {
     }
 }
 
+impl From<StdlibError> for Box<Diagnostic> {
+    fn from(e: StdlibError) -> Self {
+        Box::new(Diagnostic::from(e))
+    }
+}
+
 impl From<StdlibError> for Diagnostic {
     fn from(e: StdlibError) -> Self {
-        Diagnostic::error(e.code, e.message, Span::default())
+        Diagnostic::plain_error(e.code, e.message, Span::default())
     }
 }
 
@@ -1380,7 +1386,7 @@ pub mod crypto {
     /// Decode a hex string back into the UTF-8 text it encodes. Errors on an
     /// odd length, a non-hex character, or bytes that are not valid UTF-8.
     pub fn hex_decode(s: &str) -> StdResult<String> {
-        if s.len() % 2 != 0 {
+        if !s.len().is_multiple_of(2) {
             return Err(StdlibError::new(
                 "NXL11009",
                 "hex string has an odd length".to_owned(),
@@ -1423,7 +1429,7 @@ pub mod crypto {
     /// Standard base64 (with padding) of the UTF-8 bytes of `s`.
     pub fn base64_encode(s: &str) -> String {
         let bytes = s.as_bytes();
-        let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
         for chunk in bytes.chunks(3) {
             let b0 = chunk[0] as u32;
             let b1 = *chunk.get(1).unwrap_or(&0) as u32;
@@ -1448,7 +1454,7 @@ pub mod crypto {
     /// Decode standard base64 back into the UTF-8 text it encodes. Errors on
     /// invalid base64 or bytes that are not valid UTF-8.
     pub fn base64_decode(s: &str) -> StdResult<String> {
-        if s.len() % 4 != 0 {
+        if !s.len().is_multiple_of(4) {
             return Err(StdlibError::new(
                 "NXL11009",
                 "base64 string length must be a multiple of 4".to_owned(),

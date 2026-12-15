@@ -14,7 +14,18 @@ cargo run --manifest-path ../../compiler/Cargo.toml -- db:migrate
 bash
 cd examples/api
 cargo run --manifest-path ../../compiler/Cargo.toml -- serve   # blocks
-curl http://127.0.0.1:8080/api/hello
+curl http://127.0.0.1:8080/learners
+
+## task-management-api — SQLite-backed NXL JSON API (Programme B Phase 3)
+bash
+cd examples/task-management-api
+cargo run --manifest-path ../../compiler/Cargo.toml -- db:create
+cargo run --manifest-path ../../compiler/Cargo.toml -- db:migrate
+cargo run --manifest-path ../../compiler/Cargo.toml -- serve   # blocks
+
+See `examples/task-management-api/README.md` for CRUD, route/query parameters,
+validation, headers and persistence evidence. Update/delete use POST action
+routes because the current router supports only GET and POST.
 
 ## ffi — C-ABI extern calls (VM only)
 bash

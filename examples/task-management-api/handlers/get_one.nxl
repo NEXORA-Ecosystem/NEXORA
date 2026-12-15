@@ -1,0 +1,35 @@
+import std.collections;
+import std.db;
+import std.nuf;
+
+/// GET /api/tasks/:id — retrieve one task.
+fn handler(request) {
+    let id = collections.get(request.params, "id");
+    let mut response = std.nuf.error_response(500, "database error");
+    let mut handle = -1;
+
+    try {
+        handle = std.db.open(".");
+        let rows = std.db.query(
+            handle,
+            "SELECT id, title, description, completed, created_at, updated_at FROM tasks WHERE id = CAST(? AS INTEGER);",
+            id
+        );
+        std.db.close(handle);
+        handle = -1;
+
+        if collections.length(rows) == 0 {
+            response = std.nuf.error_response(404, "no such task");
+        } else {
+            let ok = std.nuf.json_response(200, rows[0]);
+            response = std.nuf.with_header(ok, "X-Task-Id", id);
+        }
+    } catch error {
+        if handle != -1 {
+            std.db.close(handle);
+        }
+        response = std.nuf.error_response(500, "database error");
+    }
+
+    return response;
+}

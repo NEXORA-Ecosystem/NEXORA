@@ -119,7 +119,7 @@ pub struct Token {
     pub span: Span,
 }
 
-pub fn lex(source: &SourceFile) -> Result<Vec<Token>, Diagnostic> {
+pub fn lex(source: &SourceFile) -> crate::diagnostic::DiagnosticResult<Vec<Token>> {
     Lexer::new(source).lex()
 }
 
@@ -138,7 +138,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn lex(mut self) -> Result<Vec<Token>, Diagnostic> {
+    fn lex(mut self) -> crate::diagnostic::DiagnosticResult<Vec<Token>> {
         let mut tokens = Vec::new();
         while self.offset < self.bytes.len() {
             let byte = self.bytes[self.offset];
@@ -251,7 +251,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn skip_block_comment(&mut self) -> Result<(), Diagnostic> {
+    fn skip_block_comment(&mut self) -> crate::diagnostic::DiagnosticResult<()> {
         let start = self.offset;
         self.offset += 2;
         while self.offset + 1 < self.bytes.len() {
@@ -333,7 +333,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn number(&mut self) -> Result<TokenKind, Diagnostic> {
+    fn number(&mut self) -> crate::diagnostic::DiagnosticResult<TokenKind> {
         let start = self.offset;
         if self.bytes[self.offset] == b'0'
             && matches!(self.peek(1), Some(b'x' | b'X' | b'b' | b'B'))
@@ -405,7 +405,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn string(&mut self) -> Result<TokenKind, Diagnostic> {
+    fn string(&mut self) -> crate::diagnostic::DiagnosticResult<TokenKind> {
         let start = self.offset;
         let quote = self.bytes[self.offset];
         let raw = quote == b'`';
@@ -489,7 +489,7 @@ impl<'a> Lexer<'a> {
         ))
     }
 
-    fn interpolation(&mut self) -> Result<(String, Span), Diagnostic> {
+    fn interpolation(&mut self) -> crate::diagnostic::DiagnosticResult<(String, Span)> {
         let start = self.offset;
         self.offset += 2;
         let expression_start = self.offset;

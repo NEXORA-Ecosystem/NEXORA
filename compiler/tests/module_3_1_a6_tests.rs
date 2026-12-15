@@ -45,7 +45,7 @@ fn write_project(name: &str, files: &[(&str, &str)]) -> PathBuf {
 }
 
 fn compile_err(name: &str, source: &str) -> Diagnostic {
-    compile_to_nir(&SourceFile::new(name, source)).expect_err("program should be rejected")
+    *compile_to_nir(&SourceFile::new(name, source)).expect_err("program should be rejected")
 }
 
 // â”€â”€ A6.1: a diagnostic names the file it was raised in â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€

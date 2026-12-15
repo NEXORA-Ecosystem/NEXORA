@@ -36,7 +36,7 @@ fn verify_err(module: &mut Module) -> nxl_compiler::diagnostic::Diagnostic {
         .functions
         .iter_mut()
         .for_each(|function| function.refresh_metadata());
-    module.verify().expect_err("malformed IR must be rejected")
+    *module.verify().expect_err("malformed IR must be rejected")
 }
 
 // ── B1.1: every emitted instruction is understood ────────────────────────────
@@ -340,14 +340,12 @@ fn b1_a_parameter_type_must_match_the_function_signature() {
     );
     let function = &mut module.functions[0];
     let block = &mut function.basic_blocks[0];
-    if let Some(instruction) = block
+    if let Some(Instruction::Parameter { ty, .. }) = block
         .instructions
         .iter_mut()
         .find(|instruction| matches!(instruction, Instruction::Parameter { .. }))
     {
-        if let Instruction::Parameter { ty, .. } = instruction {
-            *ty = Type::String;
-        }
+        *ty = Type::String;
     }
     let diagnostic = verify_err(&mut module);
     assert_eq!(diagnostic.code, "NXL3001");
@@ -405,14 +403,12 @@ fn b1_a_return_value_must_match_the_function_contract() {
     let mut module = compile_ok("b1_return.nxl", "fn helper() -> Int { return 1; }");
     let function = &mut module.functions[0];
     let block = &mut function.basic_blocks[0];
-    if let Some(instruction) = block
+    if let Some(Instruction::Constant { ty, .. }) = block
         .instructions
         .iter_mut()
         .find(|instruction| matches!(instruction, Instruction::Constant { ty: Type::Int, .. }))
     {
-        if let Instruction::Constant { ty, .. } = instruction {
-            *ty = Type::String;
-        }
+        *ty = Type::String;
     }
     let diagnostic = verify_err(&mut module);
     assert_eq!(diagnostic.code, "NXL3001");

@@ -50,9 +50,15 @@ impl fmt::Display for PkgError {
     }
 }
 
+impl From<PkgError> for Box<Diagnostic> {
+    fn from(e: PkgError) -> Self {
+        Box::new(Diagnostic::from(e))
+    }
+}
+
 impl From<PkgError> for Diagnostic {
     fn from(e: PkgError) -> Self {
-        Diagnostic::error(e.code, e.message, Span::default())
+        Diagnostic::plain_error(e.code, e.message, Span::default())
     }
 }
 

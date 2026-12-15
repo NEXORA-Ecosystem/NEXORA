@@ -48,13 +48,13 @@ pub struct WasmArtifact {
 }
 
 /// Compile a NXL source file to a WebAssembly artifact.
-pub fn compile_wasm(source: &SourceFile) -> Result<WasmArtifact, Diagnostic> {
+pub fn compile_wasm(source: &SourceFile) -> crate::diagnostic::DiagnosticResult<WasmArtifact> {
     let module = crate::compile_to_nir(source)?;
     compile_wasm_module(&module)
 }
 
 /// Compile an already-lowered module (possibly multi-file) to WebAssembly.
-pub fn compile_wasm_module(module: &Module) -> Result<WasmArtifact, Diagnostic> {
+pub fn compile_wasm_module(module: &Module) -> crate::diagnostic::DiagnosticResult<WasmArtifact> {
     // The entry wrapper takes no arguments; refuse an entry point with
     // parameters instead of dropping them silently.
     if let Some(entry) = &module.entry_point {
@@ -201,23 +201,14 @@ fn return_type(function: &Function) -> Option<WasmVal> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct WasmFuncType {
     params: Vec<WasmVal>,
     results: Vec<WasmVal>,
 }
 
-impl Default for WasmFuncType {
-    fn default() -> Self {
-        Self {
-            params: Vec::new(),
-            results: Vec::new(),
-        }
-    }
-}
-
 impl WasmFuncType {
-    fn of_function(function: &Function) -> Result<Self, Diagnostic> {
+    fn of_function(function: &Function) -> crate::diagnostic::DiagnosticResult<Self> {
         let mut params = Vec::with_capacity(function.parameters.len());
         for (name, ty) in &function.parameters {
             match wasm_val(*ty) {
@@ -230,11 +221,11 @@ impl WasmFuncType {
     }
 }
 
-fn function_type(function: &Function) -> Result<WasmFuncType, Diagnostic> {
+fn function_type(function: &Function) -> crate::diagnostic::DiagnosticResult<WasmFuncType> {
     WasmFuncType::of_function(function)
 }
 
-fn non_scalar(what: &str, name: &str, function: &Function) -> Diagnostic {
+fn non_scalar(what: &str, name: &str, function: &Function) -> Box<Diagnostic> {
     Diagnostic::error(
         "NXL2007",
         format!(
@@ -393,7 +384,7 @@ impl FnAnalysis {
     }
 }
 
-fn unsupported(name: &str, span: Span, why: &str) -> Diagnostic {
+fn unsupported(name: &str, span: Span, why: &str) -> Box<Diagnostic> {
     Diagnostic::error(
         "NXL2007",
         format!(
@@ -404,7 +395,7 @@ fn unsupported(name: &str, span: Span, why: &str) -> Diagnostic {
     )
 }
 
-fn vm_only(name: &str, span: Span, how: &str) -> Diagnostic {
+fn vm_only(name: &str, span: Span, how: &str) -> Box<Diagnostic> {
     Diagnostic::error(
         "NXL2007",
         format!("'{name}' needs the VM (`nxl run`); the WebAssembly backend {how}"),
@@ -416,7 +407,10 @@ fn vm_only(name: &str, span: Span, how: &str) -> Diagnostic {
 /// check name binding types, and refuse any instruction outside the scalar
 /// subset. Runs before any code is emitted so refusals never leave a
 /// half-built module behind.
-fn analyze_function(module: &Module, function: &Function) -> Result<FnAnalysis, Diagnostic> {
+fn analyze_function(
+    module: &Module,
+    function: &Function,
+) -> crate::diagnostic::DiagnosticResult<FnAnalysis> {
     let mut analysis = FnAnalysis::new();
 
     // Parameters arrive as locals 0..n-1; their names are pre-bound so a
@@ -467,7 +461,7 @@ fn ensure_condition(
     analysis: &FnAnalysis,
     condition: ValueId,
     function: &Function,
-) -> Result<(), Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<()> {
     match analysis.value_types.get(&condition) {
         Some(WasmVal::I32) => Ok(()),
         _ => Err(Diagnostic::error(
@@ -487,7 +481,7 @@ fn analyze_return(
     span: Span,
     function: &Function,
     analysis: &mut FnAnalysis,
-) -> Result<(), Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<()> {
     match (return_type(function), value) {
         (None, None) => Ok(()),
         (Some(expected), Some(id)) => match analysis.value_types.get(&id) {
@@ -534,7 +528,11 @@ fn analyze_return(
 
 /// The type of a value read at `id`, or a refusal when nothing registered
 /// one (which means the defining instruction was outside the subset).
-fn value_type_of(analysis: &FnAnalysis, id: ValueId, span: Span) -> Result<WasmVal, Diagnostic> {
+fn value_type_of(
+    analysis: &FnAnalysis,
+    id: ValueId,
+    span: Span,
+) -> crate::diagnostic::DiagnosticResult<WasmVal> {
     analysis.value_types.get(&id).copied().ok_or_else(|| {
         Diagnostic::error(
             "NXL2007",
@@ -560,7 +558,7 @@ fn bind_name(
     name: &str,
     value: ValueId,
     span: Span,
-) -> Result<(), Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<()> {
     let val = value_type_of(analysis, value, span)?;
     match analysis.name_types.get(name) {
         None => {
@@ -585,7 +583,7 @@ fn analyze_instruction(
     instruction: &Instruction,
     function: &Function,
     analysis: &mut FnAnalysis,
-) -> Result<(), Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<()> {
     match instruction {
         Instruction::Parameter {
             result, index, ty, ..
@@ -1011,7 +1009,7 @@ fn analyze_call(
     arguments: &[ValueId],
     call_return: Type,
     span: Span,
-) -> Result<(), Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<()> {
     // Resolve argument types first: every argument must already hold a
     // scalar, otherwise its defining instruction would have been refused.
     for argument in arguments {
@@ -1135,7 +1133,7 @@ fn analyze_math(
     math: &str,
     arguments: &[ValueId],
     span: Span,
-) -> Result<(), Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<()> {
     let unary_native = matches!(
         math,
         "sqrt"
@@ -1376,7 +1374,7 @@ fn emit_function(
     analysis: &FnAnalysis,
     import_indices: &HashMap<HostImport, u32>,
     func_indices: &HashMap<String, u32>,
-) -> Result<Vec<u8>, Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<Vec<u8>> {
     // Local index space: formals at 0..n, then one local per remaining
     // value, grouped by type so the locals declaration stays compact.
     // Value ids sort ascending so repeated compiles emit identical bytes.
@@ -1448,7 +1446,7 @@ fn emit_function(
         .filter(|(name, _)| !emitter.name_locals.contains_key(*name))
         .map(|(name, val)| (name, *val))
         .collect();
-    name_bindings.sort_by(|(left, _), (right, _)| left.cmp(right));
+    name_bindings.sort_by_key(|(name, _)| name.as_str());
     for (name, val) in name_bindings {
         emitter.name_locals.insert(name.clone(), next_local);
         locals_decl.push((1, val));
@@ -1489,7 +1487,7 @@ impl<'a> Emitter<'a> {
         self.code.push(opcode);
     }
 
-    fn local(&self, value: ValueId, span: Span) -> Result<u32, Diagnostic> {
+    fn local(&self, value: ValueId, span: Span) -> crate::diagnostic::DiagnosticResult<u32> {
         self.locals.get(&value).copied().ok_or_else(|| {
             Diagnostic::error(
                 "NXL2007",
@@ -1499,21 +1497,21 @@ impl<'a> Emitter<'a> {
         })
     }
 
-    fn local_get(&mut self, value: ValueId, span: Span) -> Result<(), Diagnostic> {
+    fn local_get(&mut self, value: ValueId, span: Span) -> crate::diagnostic::DiagnosticResult<()> {
         let index = self.local(value, span)?;
         self.push(Op::LOCAL_GET);
         push_uleb(&mut self.code, u64::from(index));
         Ok(())
     }
 
-    fn local_set(&mut self, value: ValueId, span: Span) -> Result<(), Diagnostic> {
+    fn local_set(&mut self, value: ValueId, span: Span) -> crate::diagnostic::DiagnosticResult<()> {
         let index = self.local(value, span)?;
         self.push(Op::LOCAL_SET);
         push_uleb(&mut self.code, u64::from(index));
         Ok(())
     }
 
-    fn name_local(&self, name: &str, span: Span) -> Result<u32, Diagnostic> {
+    fn name_local(&self, name: &str, span: Span) -> crate::diagnostic::DiagnosticResult<u32> {
         self.name_locals.get(name).copied().ok_or_else(|| {
             Diagnostic::error(
                 "NXL2007",
@@ -1523,7 +1521,7 @@ impl<'a> Emitter<'a> {
         })
     }
 
-    fn type_of(&self, value: ValueId, span: Span) -> Result<WasmVal, Diagnostic> {
+    fn type_of(&self, value: ValueId, span: Span) -> crate::diagnostic::DiagnosticResult<WasmVal> {
         self.analysis
             .value_types
             .get(&value)
@@ -1540,7 +1538,11 @@ impl<'a> Emitter<'a> {
             })
     }
 
-    fn call_import(&mut self, import: HostImport, span: Span) -> Result<(), Diagnostic> {
+    fn call_import(
+        &mut self,
+        import: HostImport,
+        span: Span,
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         let index = self.import_indices.get(&import).copied().ok_or_else(|| {
             Diagnostic::error(
                 "NXL2007",
@@ -1556,7 +1558,11 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    fn require_block(&self, id: BasicBlockId, span: Span) -> Result<usize, Diagnostic> {
+    fn require_block(
+        &self,
+        id: BasicBlockId,
+        span: Span,
+    ) -> crate::diagnostic::DiagnosticResult<usize> {
         block_index(self.function, id).ok_or_else(|| {
             Diagnostic::error(
                 "NXL2007",
@@ -1566,7 +1572,7 @@ impl<'a> Emitter<'a> {
         })
     }
 
-    fn label_depth(&self, target: Open, span: Span) -> Result<u32, Diagnostic> {
+    fn label_depth(&self, target: Open, span: Span) -> crate::diagnostic::DiagnosticResult<u32> {
         self.labels
             .iter()
             .rev()
@@ -1581,21 +1587,21 @@ impl<'a> Emitter<'a> {
             })
     }
 
-    fn push_br(&mut self, target: Open, span: Span) -> Result<(), Diagnostic> {
+    fn push_br(&mut self, target: Open, span: Span) -> crate::diagnostic::DiagnosticResult<()> {
         let depth = self.label_depth(target, span)?;
         self.push(Op::BR);
         push_uleb(&mut self.code, u64::from(depth));
         Ok(())
     }
 
-    fn push_br_if(&mut self, target: Open, span: Span) -> Result<(), Diagnostic> {
+    fn push_br_if(&mut self, target: Open, span: Span) -> crate::diagnostic::DiagnosticResult<()> {
         let depth = self.label_depth(target, span)?;
         self.push(Op::BR_IF);
         push_uleb(&mut self.code, u64::from(depth));
         Ok(())
     }
 
-    fn emit_block(&mut self, idx: usize) -> Result<(), Diagnostic> {
+    fn emit_block(&mut self, idx: usize) -> crate::diagnostic::DiagnosticResult<()> {
         let function = self.function;
         for instruction in &function.basic_blocks[idx].instructions {
             self.emit_instruction(instruction)?;
@@ -1608,7 +1614,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         terminator: &'a Terminator,
         block_idx: usize,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         match terminator {
             Terminator::Return { value, span } => self.emit_return(*value, *span),
             Terminator::Jump { target, span } => self.emit_jump(*target, *span, block_idx),
@@ -1638,7 +1644,11 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn emit_return(&mut self, value: Option<ValueId>, span: Span) -> Result<(), Diagnostic> {
+    fn emit_return(
+        &mut self,
+        value: Option<ValueId>,
+        span: Span,
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         if let (Some(_), Some(id)) = (self.fn_result, value) {
             self.local_get(id, span)?;
         }
@@ -1651,7 +1661,7 @@ impl<'a> Emitter<'a> {
     /// forward targets are inlined at the jump site, and the join block of
     /// an `if` whose arms both jump to the same place is held back and
     /// emitted after the `if`.
-    fn emit_inline_region(&mut self, block_idx: usize) -> Result<(), Diagnostic> {
+    fn emit_inline_region(&mut self, block_idx: usize) -> crate::diagnostic::DiagnosticResult<()> {
         if let Some(info) = self.loops.get(&block_idx).cloned() {
             self.emit_loop(&info)?;
             if let Some(exit) = info.exit {
@@ -1732,7 +1742,7 @@ impl<'a> Emitter<'a> {
         target: BasicBlockId,
         span: Span,
         block_idx: usize,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         let target_idx = self.require_block(target, span)?;
         if let Some(frame) = self.frames.last().cloned() {
             if target_idx == frame.header {
@@ -1774,7 +1784,7 @@ impl<'a> Emitter<'a> {
 
     /// Emit one recovered loop as `block $break { loop $cont { … } }`,
     /// consuming every block in its body so the walk never sees them again.
-    fn emit_loop(&mut self, info: &LoopInfo) -> Result<(), Diagnostic> {
+    fn emit_loop(&mut self, info: &LoopInfo) -> crate::diagnostic::DiagnosticResult<()> {
         for block in &info.blocks {
             self.emitted.insert(*block);
         }
@@ -1788,7 +1798,7 @@ impl<'a> Emitter<'a> {
         result
     }
 
-    fn emit_loop_body(&mut self, info: &LoopInfo) -> Result<(), Diagnostic> {
+    fn emit_loop_body(&mut self, info: &LoopInfo) -> crate::diagnostic::DiagnosticResult<()> {
         let function = self.function;
         let header = &function.basic_blocks[info.header];
         self.push(Op::BLOCK);
@@ -1838,7 +1848,10 @@ impl<'a> Emitter<'a> {
 }
 
 impl<'a> Emitter<'a> {
-    fn emit_instruction(&mut self, instruction: &'a Instruction) -> Result<(), Diagnostic> {
+    fn emit_instruction(
+        &mut self,
+        instruction: &'a Instruction,
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         match instruction {
             // Parameters already live in their formal locals (aliased in
             // `emit_function`); nothing to emit.
@@ -2087,7 +2100,7 @@ impl<'a> Emitter<'a> {
         operator: BinaryOperator,
         operand: WasmVal,
         span: Span,
-    ) -> Result<u8, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<u8> {
         let opcode = match (operator, operand) {
             (BinaryOperator::Add, WasmVal::I64) => Op::I64_ADD,
             (BinaryOperator::Subtract, WasmVal::I64) => Op::I64_SUB,
@@ -2138,7 +2151,7 @@ impl<'a> Emitter<'a> {
         callee: &str,
         arguments: &[ValueId],
         span: Span,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         let math = callee.strip_prefix("std::math::").ok_or_else(|| {
             Diagnostic::error(
                 "NXL2007",
@@ -2240,7 +2253,11 @@ impl<'a> Emitter<'a> {
 
     /// Push one value as `f64`, converting Int arguments the way the VM's
     /// math builtins coerce them.
-    fn push_float(&mut self, value: ValueId, span: Span) -> Result<(), Diagnostic> {
+    fn push_float(
+        &mut self,
+        value: ValueId,
+        span: Span,
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         let val = self.type_of(value, span)?;
         self.local_get(value, span)?;
         if val == WasmVal::I64 {

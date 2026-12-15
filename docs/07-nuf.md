@@ -36,6 +36,8 @@ CSRF: `nuf::csrf_token(sessions, token)` returns (and lazily creates) the per-se
 
 OpenAPI: routes registered through `App::get`/`App::post` are captured as operations. `App::describe(method, path, summary, protected)` annotates them. `App::openapi(title, version)` returns a 3.0.3 `serde_json::Value` and `App::openapi_json(...)` a string; `nxl serve` exposes it at `/openapi.json`.
 
+Handler execution: NXL manifest handlers run through the VM with a fresh VM per request. Handler execution is bounded by a 30-second request deadline; on timeout the server returns a generic `504 Gateway Timeout` (the timed-out blocking handler work may still continue in the background because VM execution is not cooperatively cancellable). Handler compilation results are cached in a bounded in-process LRU. Route methods remain limited to `GET` and `POST`; unmatched methods on a routed path follow the router's default response (typically `405 Method Not Allowed`).
+
 WebSockets: `/ws/echo` and the `ws_broadcast_handler` route. An NXL-native `route` block compiling to them is NOT IMPLEMENTED; an NXL file registered as an HTTP handler through the manifest's `handler` key is (see 20-web-applications.md).
 
 Persistent sessions (database-backed) are NOT IMPLEMENTED — sessions live in memory for the process lifetime.

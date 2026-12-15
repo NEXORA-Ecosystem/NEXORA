@@ -35,7 +35,10 @@ pub struct ModuleContext {
     pub missing_modules: HashSet<String>,
 }
 
-pub fn analyze(program: &Program, source_name: impl Into<String>) -> Result<HirModule, Diagnostic> {
+pub fn analyze(
+    program: &Program,
+    source_name: impl Into<String>,
+) -> crate::diagnostic::DiagnosticResult<HirModule> {
     analyze_module(program, source_name, &ModuleContext::default())
 }
 
@@ -43,7 +46,7 @@ pub fn analyze_module(
     program: &Program,
     source_name: impl Into<String>,
     context: &ModuleContext,
-) -> Result<HirModule, Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<HirModule> {
     let type_names = declared_type_names(program);
     // Candidate spellings for "did you mean" help when a type is unknown.
     let mut known_type_candidates = type_names.clone();
@@ -133,13 +136,15 @@ pub fn analyze_module(
             let ty = match &parameter.annotation {
                 Some(annotation) => resolve_type(
                     annotation,
-                    &type_names,
-                    &context.aliases,
-                    &context.module_aliases,
-                    &generic_arities,
-                    &type_parameters,
-                    declared_aliases,
-                    &context.declared_types,
+                    &TypeResolutionEnv {
+                        known_types: &type_names,
+                        aliases: &context.aliases,
+                        module_aliases: &context.module_aliases,
+                        generic_arities: &generic_arities,
+                        params: &type_parameters,
+                        declared_aliases,
+                        project_declared_types: &context.declared_types,
+                    },
                 )
                 .map_err(|error| {
                     type_diagnostic(
@@ -176,13 +181,15 @@ pub fn analyze_module(
         let return_type = match &function.return_type {
             Some(annotation) => resolve_type(
                 annotation,
-                &type_names,
-                &context.aliases,
-                &context.module_aliases,
-                &generic_arities,
-                &type_parameters,
-                declared_aliases,
-                &context.declared_types,
+                &TypeResolutionEnv {
+                    known_types: &type_names,
+                    aliases: &context.aliases,
+                    module_aliases: &context.module_aliases,
+                    generic_arities: &generic_arities,
+                    params: &type_parameters,
+                    declared_aliases,
+                    project_declared_types: &context.declared_types,
+                },
             )
             .map_err(|error| {
                 type_diagnostic(
@@ -310,10 +317,8 @@ pub(crate) fn missing_module_help(
                 || name == dotted
                 || name.starts_with(&format!("{dotted}."))
         };
-        if covers(annotation) {
-            if best.is_none_or(|current| module.len() > current.len()) {
-                best = Some(module);
-            }
+        if covers(annotation) && best.is_none_or(|current| module.len() > current.len()) {
+            best = Some(module);
         }
     }
     best.map(|module| {
@@ -342,7 +347,7 @@ fn type_diagnostic(
     candidates: &[String],
     missing_modules: &HashSet<String>,
     declaration_locations: &HashMap<String, crate::source::Span>,
-) -> Diagnostic {
+) -> Box<Diagnostic> {
     match error {
         TypeResolveError::Unknown => {
             let diagnostic =
@@ -664,16 +669,24 @@ pub(crate) fn expand_type_aliases(
     }
 }
 
-fn resolve_type(
-    name: &str,
-    known_types: &[String],
-    aliases: &HashMap<String, String>,
-    module_aliases: &HashMap<String, String>,
-    generic_arities: &HashMap<String, usize>,
-    params: &[String],
-    declared_aliases: &HashMap<String, (Vec<String>, String)>,
-    project_declared_types: &HashSet<String>,
-) -> Result<Type, TypeResolveError> {
+struct TypeResolutionEnv<'a> {
+    known_types: &'a [String],
+    aliases: &'a HashMap<String, String>,
+    module_aliases: &'a HashMap<String, String>,
+    generic_arities: &'a HashMap<String, usize>,
+    params: &'a [String],
+    declared_aliases: &'a HashMap<String, (Vec<String>, String)>,
+    project_declared_types: &'a HashSet<String>,
+}
+
+fn resolve_type(name: &str, env: &TypeResolutionEnv<'_>) -> Result<Type, TypeResolveError> {
+    let known_types = env.known_types;
+    let aliases = env.aliases;
+    let module_aliases = env.module_aliases;
+    let generic_arities = env.generic_arities;
+    let params = env.params;
+    let declared_aliases = env.declared_aliases;
+    let project_declared_types = env.project_declared_types;
     let canonicalized = canonicalize_type_annotation_in(name, aliases, module_aliases, params);
     let expanded = expand_type_aliases(&canonicalized, declared_aliases, params, 0);
     let name = expanded.as_str();

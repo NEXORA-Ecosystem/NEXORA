@@ -67,7 +67,7 @@ use axum::http::{header, StatusCode, Uri};
 use axum::response::{Html, Response};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// One declared route.
 #[derive(Debug, Clone, PartialEq)]
@@ -526,17 +526,69 @@ impl Request {
     }
 }
 
+/// Bounded LRU for compiled NXL handlers, including failure results.
+#[derive(Debug, Default)]
+pub(crate) struct HandlerCacheInner {
+    entries: HashMap<String, Result<Arc<crate::vm::CompiledProgram>, String>>,
+    order: Vec<String>,
+    capacity: usize,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct HandlerCache {
+    inner: Mutex<HandlerCacheInner>,
+}
+
+impl HandlerCache {
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self {
+            inner: Mutex::new(HandlerCacheInner {
+                entries: HashMap::new(),
+                order: Vec::new(),
+                capacity,
+            }),
+        }
+    }
+
+    pub(crate) fn get(&self, key: &str) -> Option<Result<Arc<crate::vm::CompiledProgram>, String>> {
+        let mut inner = self.inner.lock().ok()?;
+        let value = inner.entries.get(key)?.clone();
+        if let Some(index) = inner.order.iter().position(|entry| entry == key) {
+            let key = inner.order.remove(index);
+            inner.order.push(key);
+        }
+        Some(value)
+    }
+
+    pub(crate) fn insert(
+        &self,
+        key: String,
+        value: Result<Arc<crate::vm::CompiledProgram>, String>,
+    ) {
+        let Ok(mut inner) = self.inner.lock() else {
+            return;
+        };
+        inner.order.push(key.clone());
+        inner.entries.insert(key, value);
+        while inner.entries.len() > inner.capacity {
+            if inner.order.is_empty() {
+                break;
+            }
+            let oldest = inner.order.remove(0);
+            inner.entries.remove(&oldest);
+        }
+    }
+}
+
 /// What a rendered page needs to know about where it came from.
 #[derive(Debug)]
 pub struct SiteContext {
     pub root: PathBuf,
     pub site: Site,
-    /// Handler programs, compiled once and cached (the result, including
-    /// failure, is remembered). Keyed by the handler path relative to the
-    /// project root.
-    pub(crate) handler_programs: std::sync::Mutex<
-        HashMap<String, Result<Arc<crate::vm::CompiledProgram>, String>>,
-    >,
+    /// Handler programs, compiled once and cached in a bounded LRU (the result,
+    /// including failure, is remembered). Keyed by the handler path relative to
+    /// the project root.
+    pub(crate) handler_programs: HandlerCache,
 }
 
 impl SiteContext {
@@ -544,8 +596,25 @@ impl SiteContext {
         Self {
             root,
             site,
-            handler_programs: std::sync::Mutex::new(HashMap::new()),
+            handler_programs: HandlerCache::new(128),
         }
+    }
+
+    /// Resolve a handler path to a canonical path inside the site root, refusing
+    /// lexical and symlink-based escapes.
+    pub(crate) fn resolve_handler_path(&self, file: &str) -> Option<PathBuf> {
+        if std::path::Path::new(file).is_absolute() || file.split('/').any(|part| part == "..") {
+            return None;
+        }
+
+        let candidate = self.root.join(file);
+        let root = self.root.canonicalize().ok()?;
+        let resolved = if candidate.exists() {
+            candidate.canonicalize().ok()?
+        } else {
+            candidate
+        };
+        resolved.starts_with(&root).then_some(resolved)
     }
 
     /// The project's name, for the OpenAPI title.
@@ -675,14 +744,12 @@ pub fn build_app(context: Arc<SiteContext>) -> nuf::App {
             let handler_context = context.clone();
             let handler_route = route.clone();
             let handler = move |State(_): State<Arc<nuf::AppState>>,
-                                 uri: Uri,
-                                 headers: header::HeaderMap,
-                                 body: axum::body::Bytes| {
+                                uri: Uri,
+                                headers: header::HeaderMap,
+                                body: axum::body::Bytes| {
                 let context = handler_context.clone();
                 let route = handler_route.clone();
-                async move {
-                    crate::handler::respond(context, route, uri, headers, body).await
-                }
+                async move { crate::handler::respond(context, route, uri, headers, body).await }
             };
 
             let method_router = if is_post {
@@ -898,4 +965,84 @@ pub fn render_source(text: &str, name: &str) -> Result<String, String> {
         .map_err(|diagnostic| diagnostic.message)
         .and_then(|module| crate::vm::execute(&module).map_err(|diagnostic| diagnostic.message))
         .map(|result| result.output.join("\n"))
+}
+
+#[cfg(test)]
+mod handler_cache_tests {
+    use super::*;
+
+    #[test]
+    fn handler_cache_evicts_least_recently_used_entries() {
+        let cache = HandlerCache::new(2);
+        assert!(cache.get("one").is_none());
+
+        cache.insert("one".to_owned(), Err("compile error".to_owned()));
+        assert!(cache.get("one").is_some());
+
+        cache.insert("two".to_owned(), Err("compile error".to_owned()));
+        cache.insert("three".to_owned(), Err("compile error".to_owned()));
+
+        assert!(cache.get("one").is_none());
+        assert!(cache.get("two").is_some());
+        assert!(cache.get("three").is_some());
+    }
+}
+
+#[cfg(test)]
+mod handler_context_tests {
+    use super::*;
+
+    #[test]
+    fn handler_context_resolves_relative_paths_inside_the_project() {
+        let dir = std::env::temp_dir().join(format!("nxl_p4r1_path_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("handlers")).unwrap();
+        std::fs::write(
+            dir.join("handlers").join("ok.nxl"),
+            "fn handler(request) {}\n",
+        )
+        .unwrap();
+
+        let context = SiteContext::new(dir.clone(), Site::default());
+        assert!(context.resolve_handler_path("handlers/ok.nxl").is_some());
+        assert!(context.resolve_handler_path("../outside.nxl").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn handler_context_rejects_symlink_escape_when_link_can_be_created() {
+        let root =
+            std::env::temp_dir().join(format!("nxl_p4r2_symlink_root_{}", std::process::id()));
+        let outside =
+            std::env::temp_dir().join(format!("nxl_p4r2_symlink_out_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(root.join("handlers")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let outside_file = outside.join("secret.nxl");
+        std::fs::write(&outside_file, "fn handler(request) {}\n").unwrap();
+
+        let link = root.join("handlers").join("link.nxl");
+        #[cfg(windows)]
+        let link_result = std::os::windows::fs::symlink_file(&outside_file, &link);
+        #[cfg(not(windows))]
+        let link_result = std::os::unix::fs::symlink(&outside_file, &link);
+
+        if link_result.is_err() {
+            // Symlink creation may be restricted by OS policy; skip without failing.
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::remove_dir_all(&outside);
+            return;
+        }
+
+        let context = SiteContext::new(root.clone(), Site::default());
+        assert!(
+            context.resolve_handler_path("handlers/link.nxl").is_none(),
+            "symlinked handler outside project root must be rejected"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
 }

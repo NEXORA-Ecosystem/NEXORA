@@ -1,0 +1,39 @@
+[package]
+name = "task-management-api"
+version = "0.1.0"
+description = "A SQLite-backed NXL task management JSON API (Programme B, Phase 3)"
+entry = "src/main.nxl"
+target = "vm"
+
+[web]
+host = "127.0.0.1"
+port = 8080
+
+[database]
+driver = "sqlite"
+path = "database/tasks.sqlite"
+
+[[route]]
+method = "POST"
+path = "/api/tasks"
+handler = "handlers/create.nxl"
+
+[[route]]
+method = "GET"
+path = "/api/tasks"
+handler = "handlers/list.nxl"
+
+[[route]]
+method = "GET"
+path = "/api/tasks/:id"
+handler = "handlers/get_one.nxl"
+
+[[route]]
+method = "POST"
+path = "/api/tasks/:id/update"
+handler = "handlers/update.nxl"
+
+[[route]]
+method = "POST"
+path = "/api/tasks/:id/delete"
+handler = "handlers/delete.nxl"

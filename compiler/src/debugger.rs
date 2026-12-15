@@ -29,7 +29,6 @@
 
 use std::collections::BTreeSet;
 
-use crate::diagnostic::Diagnostic;
 use crate::source::SourceFile;
 use crate::vm::{self, VmResult};
 
@@ -187,7 +186,10 @@ pub struct DebugSession {
 impl DebugSession {
     /// Compile `source_text` and open a session with the given 1-based
     /// breakpoint lines. Compile errors are returned as diagnostics.
-    pub fn new(source_text: &str, breakpoints: &[usize]) -> Result<Self, Diagnostic> {
+    pub fn new(
+        source_text: &str,
+        breakpoints: &[usize],
+    ) -> crate::diagnostic::DiagnosticResult<Self> {
         let sf = SourceFile::new("debug_target.nxl", source_text);
         let module = crate::compile_to_nir(&sf)?;
         let program = vm::compile(&module)?;

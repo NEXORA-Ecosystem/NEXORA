@@ -374,6 +374,29 @@ fn a_post_to_an_unrouted_path_is_404_not_405() {
 }
 
 #[test]
+fn a_wrong_method_on_a_routed_page_path_is_method_not_allowed() {
+    let dir = project("method_405_page");
+    let (status, _) = request(&dir, "POST", "/", Some("x=1"));
+    assert_eq!(status, 405);
+}
+
+#[test]
+fn a_wrong_method_on_a_post_only_route_is_method_not_allowed() {
+    let dir = std::env::temp_dir().join(format!("nxl_web_postonly_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("pages")).unwrap();
+    std::fs::write(
+        dir.join("nxl.toml"),
+        "[[route]]\nmethod = \"POST\"\npath = \"/submit\"\npage = \"contact.nxlhtml\"\nvalidate = [\"name\"]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("pages").join("contact.nxlhtml"), "<h1>ok</h1>").unwrap();
+    let (status, _) = request(&dir, "GET", "/submit", None);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(status, 405);
+}
+
+#[test]
 fn a_form_page_works_on_get_before_anything_is_submitted() {
     // The GET route on /contact carries no `validate` of its own; only the POST
     // does. The GET still has to bind those names, or following the nav link to

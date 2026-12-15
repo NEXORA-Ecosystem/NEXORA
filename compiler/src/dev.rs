@@ -53,7 +53,7 @@ pub struct DevBundle {
 ///
 /// The error for a directory that is not a project says so, and says what to
 /// run: "cannot read .../src/main.nxl" reads like the toolchain is broken.
-pub fn build(dir: &Path) -> Result<DevBundle, Diagnostic> {
+pub fn build(dir: &Path) -> crate::diagnostic::DiagnosticResult<DevBundle> {
     if !dir.join("nxl.toml").exists() {
         return Err(Diagnostic::error(
             "NXL12006",

@@ -46,8 +46,9 @@ pub struct CliError {
 }
 
 impl CliError {
-    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
+    /// The boxed command error used by `CliResult`.
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Box<Self> {
+        Box::new(Self {
             code: code.into(),
             message: message.into(),
             severity: "error".to_owned(),
@@ -58,7 +59,7 @@ impl CliError {
             notes: Vec::new(),
             rendered: None,
             additional: Vec::new(),
-        }
+        })
     }
 
     /// A CLI error from a compiler diagnostic, with its span resolved to a
@@ -67,10 +68,10 @@ impl CliError {
     /// The compiler reports a span but not which module raised it, so callers
     /// pass the source the span belongs to. The position is exact for the file
     /// it was resolved against.
-    pub fn from_diagnostic_at(diagnostic: Diagnostic, source: &SourceFile) -> Self {
+    pub fn from_diagnostic_at(diagnostic: Diagnostic, source: &SourceFile) -> Box<Self> {
         let (line, column) = source.line_column(diagnostic.span.start);
         let rendered = diagnostic.render(source);
-        Self {
+        Box::new(Self {
             code: diagnostic.code,
             message: diagnostic.message,
             severity: diagnostic.severity.as_str().to_owned(),
@@ -81,7 +82,7 @@ impl CliError {
             notes: diagnostic.notes,
             rendered: Some(rendered),
             additional: Vec::new(),
-        }
+        })
     }
 
     /// This error as a machine-readable diagnostic object.
@@ -145,6 +146,30 @@ impl From<crate::diagnostic::Diagnostic> for CliError {
     }
 }
 
+impl From<Box<Diagnostic>> for CliError {
+    fn from(d: Box<Diagnostic>) -> Self {
+        CliError::from(*d)
+    }
+}
+
+impl From<Diagnostic> for Box<CliError> {
+    fn from(d: Diagnostic) -> Self {
+        Box::new(CliError::from(d))
+    }
+}
+
+impl From<Box<Diagnostic>> for Box<CliError> {
+    fn from(d: Box<Diagnostic>) -> Self {
+        Box::new(CliError::from(d))
+    }
+}
+
+impl From<crate::pkg::PkgError> for Box<CliError> {
+    fn from(e: crate::pkg::PkgError) -> Self {
+        Box::new(CliError::from(e))
+    }
+}
+
 impl From<crate::pkg::PkgError> for CliError {
     fn from(e: crate::pkg::PkgError) -> Self {
         Self {
@@ -162,9 +187,9 @@ impl From<crate::pkg::PkgError> for CliError {
     }
 }
 
-pub type CliResult<T> = Result<T, CliError>;
+pub type CliResult<T> = Result<T, Box<CliError>>;
 
-fn err(code: &str, msg: impl Into<String>) -> CliError {
+fn err(code: &str, msg: impl Into<String>) -> Box<CliError> {
     CliError::new(code, msg)
 }
 
@@ -175,7 +200,7 @@ fn err(code: &str, msg: impl Into<String>) -> CliError {
 /// excerpt and the reported path are exact. A diagnostic without a file (a
 /// missing file, a package error) is resolved against the file the command
 /// names.
-fn located(diagnostic: Diagnostic, path: &Path, text: &str) -> CliError {
+fn located(diagnostic: Diagnostic, path: &Path, text: &str) -> Box<CliError> {
     if let Some(file) = diagnostic.file.clone() {
         if file != path.display().to_string() {
             if let Ok(other) = fs::read_to_string(&file) {
@@ -195,7 +220,7 @@ fn located(diagnostic: Diagnostic, path: &Path, text: &str) -> CliError {
 /// An array even for a single diagnostic leaves room for the multi-diagnostic
 /// reports a later phase will produce, so consumers only ever need one parser.
 /// A diagnostic that carries further diagnostics contributes all of them.
-pub fn json_diagnostics(errors: &[CliError]) -> String {
+pub fn json_diagnostics(errors: &[Box<CliError>]) -> String {
     let mut items = Vec::new();
     for error in errors {
         items.push(error.to_json());
@@ -1734,7 +1759,7 @@ pub fn cmd_check(dir: &Path, file: Option<&str>) -> CliResult<Vec<String>> {
     if let Some(first) = diagnostics.first().cloned() {
         let mut error = located(first, &path, &text);
         for diagnostic in diagnostics.into_iter().skip(1) {
-            error.additional.push(located(diagnostic, &path, &text));
+            error.additional.push(*located(diagnostic, &path, &text));
         }
         return Err(error);
     }
@@ -1755,7 +1780,7 @@ fn collect_project_diagnostics(
     let (_, diagnostics) =
         crate::project::compile_project_collecting(path, &module_root).map_err(|diagnostic| {
             located(
-                diagnostic,
+                *diagnostic,
                 path,
                 &fs::read_to_string(path).unwrap_or_default(),
             )
@@ -1795,7 +1820,7 @@ pub fn cmd_build(dir: &Path, release: bool) -> CliResult<BuildResult> {
     let entry = dir.join(&cfg.entry);
     let text = fs::read_to_string(&entry)
         .map_err(|_| err("NXL12006", format!("cannot read '{}'", entry.display())))?;
-    let module = crate::project::compile_project(&entry).map_err(|d| located(d, &entry, &text))?;
+    let module = crate::project::compile_project(&entry).map_err(|d| located(*d, &entry, &text))?;
     let profile = if release {
         BuildProfile::Release
     } else {
@@ -1840,7 +1865,7 @@ pub fn cmd_build(dir: &Path, release: bool) -> CliResult<BuildResult> {
 pub(crate) fn compile_in_project(
     dir: &Path,
     file: &Path,
-) -> Result<crate::nir::Module, crate::diagnostic::Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<crate::nir::Module> {
     let module_root = ProjectConfig::load(dir)
         .map(|config| dir.join(&config.entry))
         .ok()
@@ -1875,12 +1900,12 @@ pub fn cmd_run(dir: &Path, file: Option<&str>) -> CliResult<crate::runtime::Exec
 /// still works without Node.js for the constructs the VM does not implement.
 fn execute_entry(dir: &Path, path: &Path) -> CliResult<crate::runtime::ExecutionResult> {
     let text = fs::read_to_string(path).unwrap_or_default();
-    let module = compile_in_project(dir, path).map_err(|d| located(d, path, &text))?;
+    let module = compile_in_project(dir, path).map_err(|d| located(*d, path, &text))?;
     match crate::vm::try_execute(&module) {
         Ok(vm_result) => Ok(runtime_result_from_vm(&vm_result)),
-        Err(crate::vm::VmFailure::Runtime(diagnostic)) => Err(located(diagnostic, path, &text)),
+        Err(crate::vm::VmFailure::Runtime(diagnostic)) => Err(located(*diagnostic, path, &text)),
         Err(crate::vm::VmFailure::Unsupported(_)) => {
-            crate::runtime::run_module(&module).map_err(CliError::from)
+            crate::runtime::run_module(&module).map_err(|d| Box::new(CliError::from(d)))
         }
     }
 }
@@ -2269,7 +2294,7 @@ pub async fn cmd_dev(dir: &Path, config: crate::dev::DevConfig) -> CliResult<()>
     validate_startup(dir)?;
     crate::devserver::serve_in(dir.to_path_buf(), config)
         .await
-        .map_err(CliError::from)
+        .map_err(|d| Box::new(CliError::from(d)))
 }
 
 /// A package manager that also resolves from a local registry directory.
@@ -2778,7 +2803,7 @@ fn registry_packages(registry_dir: &Path) -> Vec<String> {
 ///
 /// The database layer prefixes its messages with `error[NDBâ€¦]:`, so the code is
 /// stripped back out here rather than double-reported by `CliError`'s Display.
-fn db_err(error: crate::ndb::NdbError) -> CliError {
+fn db_err(error: crate::ndb::NdbError) -> Box<CliError> {
     // A database error can echo connection details (driver, host, port,
     // database name). `display_target` is careful to omit the password, but a
     // driver message is free-form, so anything reaching the operator is run

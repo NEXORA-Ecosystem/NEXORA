@@ -34,6 +34,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
@@ -42,11 +43,21 @@ use axum::response::{IntoResponse, Response};
 use crate::vm::{self, Value};
 use crate::web::{extract_params, percent_decode, SiteContext};
 
+const HANDLER_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// The text an internal failure answers with. Deliberately generic: the
-/// cause (a compile error, a fault inside the handler, a panicked VM) is
-/// logged to stderr instead of being handed to the client.
-fn internal_error() -> Response {
+/// cause (a compile error, a fault inside the handler, a panicked VM, or a
+/// database fault) is redacted and logged to stderr instead of being handed to
+/// the client.
+fn internal_error(cause: &str) -> Response {
+    let redacted = crate::security::redact_diagnostic(cause);
+    eprintln!("nxl handler internal error: {redacted}");
     (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
+}
+
+/// Return a client-safe timeout response without echoing handler or task state.
+fn handler_timeout() -> Response {
+    (StatusCode::GATEWAY_TIMEOUT, "Gateway Timeout").into_response()
 }
 
 /// Convert a map of form fields or a query string into a VM map, sorted by
@@ -124,26 +135,27 @@ fn nxl_request(route: &crate::web::Route, uri: &Uri, headers: &HeaderMap, body: 
 /// Compile and cache the handler for `file`. The cache holds the outcome —
 /// including failure — so a handler that does not compile reports one
 /// error, not one per request.
-fn cached_handler(
-    context: &SiteContext,
-    file: &str,
-) -> Result<Arc<vm::CompiledProgram>, String> {
-    let mut cache = context
-        .handler_programs
-        .lock()
-        .map_err(|_| "handler cache lock poisoned".to_owned())?;
-    cache
-        .entry(file.to_owned())
-        .or_insert_with(|| {
-            crate::cli::compile_in_project(&context.root, &context.root.join(file))
+fn cached_handler(context: &SiteContext, file: &str) -> Result<Arc<vm::CompiledProgram>, String> {
+    if context.resolve_handler_path(file).is_none() {
+        return Err("handler path escapes project root".to_owned());
+    }
+
+    if let Some(program) = context.handler_programs.get(file) {
+        return program.clone();
+    }
+
+    let compiled = crate::cli::compile_in_project(&context.root, &context.root.join(file))
+        .map_err(|diagnostic| diagnostic.message)
+        .and_then(|module| {
+            vm::compile(&module)
+                .map(Arc::new)
                 .map_err(|diagnostic| diagnostic.message)
-                .and_then(|module| {
-                    vm::compile(&module)
-                        .map(Arc::new)
-                        .map_err(|diagnostic| diagnostic.message)
-                })
-        })
-        .clone()
+        });
+
+    context
+        .handler_programs
+        .insert(file.to_owned(), compiled.clone());
+    compiled
 }
 
 /// Convert the handler's returned value into a real HTTP response.
@@ -189,10 +201,7 @@ fn response_from_value(value: Value) -> Result<Response, String> {
             }
         }
     }
-    if !headers
-        .iter()
-        .any(|(name, _)| name == header::CONTENT_TYPE)
-    {
+    if !headers.iter().any(|(name, _)| name == header::CONTENT_TYPE) {
         headers.push((
             header::CONTENT_TYPE,
             HeaderValue::from_static("text/plain; charset=utf-8"),
@@ -223,33 +232,39 @@ pub(crate) async fn respond(
         Ok(program) => program,
         Err(message) => {
             eprintln!("nxl handler '{file}' could not be compiled: {message}");
-            return internal_error();
+            return internal_error(&message);
         }
     };
     // The handler is blocking code (blocking I/O is legal inside it), so it
     // must not park a tokio worker; and every request is handed a fresh
     // VM, so no request can observe another request's stack.
-    let outcome = tokio::task::spawn_blocking(move || {
-        vm::execute_handler(&program, "handler", vec![request])
-    })
+    let outcome = tokio::time::timeout(
+        HANDLER_TIMEOUT,
+        tokio::task::spawn_blocking(move || {
+            vm::execute_handler(&program, "handler", vec![request])
+        }),
+    )
     .await;
+    let outcome = match outcome {
+        Ok(result) => result,
+        Err(_) => return handler_timeout(),
+    };
+
     match outcome {
         Ok(Ok(result)) => match response_from_value(result.return_value) {
             Ok(response) => response,
             Err(message) => {
                 eprintln!("nxl handler '{file}' returned an invalid response: {message}");
-                internal_error()
+                internal_error(&message)
             }
         },
         Ok(Err(diagnostic)) => {
             eprintln!("nxl handler '{file}' failed: {}", diagnostic.message);
-            internal_error()
+            internal_error(&diagnostic.message)
         }
         Err(error) => {
             eprintln!("nxl handler '{file}' died: {error}");
-            internal_error()
+            internal_error("handler task join failed")
         }
     }
 }
-
-

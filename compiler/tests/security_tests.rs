@@ -92,6 +92,17 @@ fn redact_hides_secrets() {
 }
 
 #[test]
+fn redact_diagnostic_hides_sql_and_secrets() {
+    let input =
+        "database error: error[NDB14002]: SQL error: SELECT * FROM users WHERE token = 'sekret'";
+    let out = security::redact_diagnostic(input);
+    assert!(out.contains("database error"));
+    assert!(out.contains("error[NDB14002]"));
+    assert!(!out.contains("SELECT * FROM users"));
+    assert!(!out.contains("sekret"));
+}
+
+#[test]
 fn secure_headers_present() {
     let headers = security::secure_headers();
     let names: Vec<&str> = headers.iter().map(|(k, _)| *k).collect();

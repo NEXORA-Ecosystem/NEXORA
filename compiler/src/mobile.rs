@@ -712,7 +712,7 @@ pub fn validate_project(dir: &Path, config: &MobileConfig) -> CliResult<()> {
 
 fn compile_source(name: &str, source: &str) -> CliResult<()> {
     let file = SourceFile::new(name, source.to_owned());
-    let diagnostic = |error: Diagnostic| {
+    let diagnostic = |error: Box<Diagnostic>| {
         CliError::new(
             CONFIG_ERROR,
             format!("error[{}]: {}", error.code, error.message),
@@ -804,7 +804,7 @@ pub fn dev_android(dir: &Path) -> CliResult<()> {
     Ok(())
 }
 
-fn not_mobile() -> CliError {
+fn not_mobile() -> Box<CliError> {
     CliError::new(
         NOT_MOBILE,
         "this is not a mobile project: nxl.toml has no [mobile] section.\n\
@@ -1035,7 +1035,7 @@ fn java_binary(home: &Path) -> PathBuf {
         .join(if cfg!(windows) { "java.exe" } else { "java" })
 }
 
-fn package_field<'a>(toml: &'a str, key: &str) -> Option<String> {
+fn package_field(toml: &str, key: &str) -> Option<String> {
     let mut in_package = false;
     for raw in toml.lines() {
         let line = raw.trim();
@@ -1177,7 +1177,7 @@ fn groovy_escape(value: &str) -> String {
     out
 }
 
-fn config_err(message: impl Into<String>) -> CliError {
+fn config_err(message: impl Into<String>) -> Box<CliError> {
     CliError::new(CONFIG_ERROR, message)
 }
 

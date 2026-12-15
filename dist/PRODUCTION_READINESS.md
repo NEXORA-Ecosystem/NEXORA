@@ -14,7 +14,7 @@ Phase P29 gate: no component is marked production-ready without all five columns
 | Standard Library | partial (math, JSON, collections, params) | partial | n/a | partial | NO |
 | CLI              | mostly implemented | yes | sanitized argv parsing | yes | NEAR — stubs: repl/docs(doc index now)/doctor partial |
 | NXP              | yes (cache, lock, resolution, audit, workspace) | yes | local advisory only | yes | NO — no live registry |
-| NDB              | yes — SQLite/Postgres/MySQL/MariaDB | yes | parameterised | yes | YES — multi-driver + ORM + pool |
+| NDB              | partial (SQLite verified; Postgres/MySQL/MariaDB code present but unverified here) | partial (SQLite evidence) | parameterised | partial | NO - only SQLite verified in this workspace; non-SQLite drivers not production-certified |
 | NUF              | yes (axum) | yes | argon2id auth, CSRF, OpenAPI 3.0 | yes | YES |
 | NUI              | partial (HTML adapter only) | yes | escape via security::encode_html | yes | NO |
 | NLS              | yes (core + workspace) | yes | full semantic renames/code-actions planned | yes | YES |

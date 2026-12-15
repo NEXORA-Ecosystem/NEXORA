@@ -736,12 +736,12 @@ pub enum Constant {
     Boolean(bool),
 }
 
-pub fn lower(program: &Program) -> Result<Module, Diagnostic> {
+pub fn lower(program: &Program) -> crate::diagnostic::DiagnosticResult<Module> {
     let hir = crate::hir::analyze(program, "<memory>")?;
     lower_hir(&hir)
 }
 
-pub fn lower_hir(hir: &crate::hir::HirModule) -> Result<Module, Diagnostic> {
+pub fn lower_hir(hir: &crate::hir::HirModule) -> crate::diagnostic::DiagnosticResult<Module> {
     // Single-file lowering still needs the file's imports so qualified stdlib
     // calls (`std.math.sqrt`) and selected imports (`from std.strings import ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦`)
     // resolve; the entry file is the root namespace.
@@ -761,7 +761,7 @@ pub fn lower_hir(hir: &crate::hir::HirModule) -> Result<Module, Diagnostic> {
 
 /// Lower several files (dependency order) into one module. The entry file
 /// keeps the root namespace; every other file owns its dotted path.
-pub fn lower_project_files(files: &[ProjectFile]) -> Result<Module, Diagnostic> {
+pub fn lower_project_files(files: &[ProjectFile]) -> crate::diagnostic::DiagnosticResult<Module> {
     validate_ownership_declarations(files)?;
     // Validate canonical type spelling before lowering anything.
     let merged_program = Program {
@@ -1090,11 +1090,11 @@ fn is_reference_annotation(annotation: &str) -> bool {
 /// Reject two declarations whose hashed identities agree. This is a real
 /// collision, not a duplicate name, and must fail closed with its own
 /// diagnostic instead of the duplicate-declaration message.
-fn validate_type_identity_collisions(program: &Program) -> Result<(), Diagnostic> {
+fn validate_type_identity_collisions(program: &Program) -> crate::diagnostic::DiagnosticResult<()> {
     fn walk(
         statements: &[Statement],
         seen: &mut HashMap<TypeId, String>,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         for statement in statements {
             let name = match statement {
                 Statement::TypeDeclaration(declaration) => Some(&declaration.name),
@@ -1136,11 +1136,11 @@ fn validate_type_identity_collisions(program: &Program) -> Result<(), Diagnostic
 /// A user type whose final name segment is a primitive name cannot be
 /// distinguished from the primitive at runtime. Declarations with these
 /// names are rejected rather than silently erasing the distinction.
-fn validate_reserved_type_names(program: &Program) -> Result<(), Diagnostic> {
+fn validate_reserved_type_names(program: &Program) -> crate::diagnostic::DiagnosticResult<()> {
     fn is_primitive_segment(name: &str) -> bool {
         matches!(name, "Int" | "Float" | "Bool" | "String" | "Void")
     }
-    fn walk(statements: &[Statement]) -> Result<(), Diagnostic> {
+    fn walk(statements: &[Statement]) -> crate::diagnostic::DiagnosticResult<()> {
         for statement in statements {
             let declared = match statement {
                 Statement::TypeDeclaration(declaration) => Some(&declaration.name),
@@ -1171,7 +1171,9 @@ fn validate_reserved_type_names(program: &Program) -> Result<(), Diagnostic> {
     walk(&program.statements)
 }
 
-fn validate_ownership_declarations(files: &[ProjectFile]) -> Result<(), Diagnostic> {
+fn validate_ownership_declarations(
+    files: &[ProjectFile],
+) -> crate::diagnostic::DiagnosticResult<()> {
     for file in files {
         for statement in &file.hir.program.statements {
             validate_ownership_statement(statement)?;
@@ -1180,7 +1182,7 @@ fn validate_ownership_declarations(files: &[ProjectFile]) -> Result<(), Diagnost
     Ok(())
 }
 
-fn validate_ownership_statement(statement: &Statement) -> Result<(), Diagnostic> {
+fn validate_ownership_statement(statement: &Statement) -> crate::diagnostic::DiagnosticResult<()> {
     match statement {
         Statement::Export(inner) => validate_ownership_statement(inner),
         Statement::Function(function) => validate_function_ownership(function),
@@ -1226,7 +1228,9 @@ fn validate_ownership_statement(statement: &Statement) -> Result<(), Diagnostic>
     }
 }
 
-fn validate_function_ownership(function: &crate::ast::Function) -> Result<(), Diagnostic> {
+fn validate_function_ownership(
+    function: &crate::ast::Function,
+) -> crate::diagnostic::DiagnosticResult<()> {
     if let Some(return_type) = &function.return_type {
         if is_reference_annotation(return_type) {
             return Err(Diagnostic::error(
@@ -1587,7 +1591,7 @@ impl CfgBuilder {
 }
 
 impl Module {
-    pub fn verify(&self) -> Result<(), Diagnostic> {
+    pub fn verify(&self) -> crate::diagnostic::DiagnosticResult<()> {
         if self.metadata.format_version == 0 || self.metadata.source_name.is_empty() {
             return Err(Diagnostic::error(
                 "NXL3001",
@@ -1746,7 +1750,7 @@ fn verify_function(
     signatures: &[FunctionSignature],
     foreign_functions: &[ForeignFunction],
     type_definitions: &[TypeDefinition],
-) -> Result<(), Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<()> {
     if function.basic_blocks.is_empty() {
         return Err(Diagnostic::error(
             "NXL3001",
@@ -2115,7 +2119,7 @@ fn verify_use(
     definitions: &std::collections::HashMap<ValueId, (BasicBlockId, usize)>,
     dominators: &std::collections::HashMap<BasicBlockId, std::collections::HashSet<BasicBlockId>>,
     span: Span,
-) -> Result<(), Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<()> {
     let Some((definition_block, definition_index)) = definitions.get(&value).copied() else {
         return Err(Diagnostic::error(
             "NXL3001",
@@ -2253,7 +2257,7 @@ fn verify_instruction_types(
     foreign_functions: &[ForeignFunction],
     types: &std::collections::HashMap<ValueId, Type>,
     type_definitions: &[TypeDefinition],
-) -> Result<(), Diagnostic> {
+) -> crate::diagnostic::DiagnosticResult<()> {
     for block in &function.basic_blocks {
         // Nested try regions are checked as if their instructions appeared
         // inline at the Try's position; execution order matches the flattened
@@ -3865,6 +3869,14 @@ fn find_type_declaration<'a>(
     walk(&program.statements, name)
 }
 
+struct EnumVariantTarget<'a> {
+    qualified_type: &'a str,
+    display_type: &'a str,
+    variants: &'a [(String, Vec<String>)],
+    variant: &'a str,
+    type_arguments: &'a [String],
+}
+
 impl Lowerer {
     /// Register every `fn` in a top-level `extern` block as a C-ABI foreign
     /// declaration. Types are validated to the supported scalar surface and
@@ -3874,7 +3886,7 @@ impl Lowerer {
         &mut self,
         statement: &Statement,
         table: &mut Vec<ForeignFunction>,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         let Statement::ExternBlock {
             library,
             functions,
@@ -3951,7 +3963,10 @@ impl Lowerer {
         Ok(())
     }
 
-    fn lower_statement(&mut self, statement: &Statement) -> Result<(), Diagnostic> {
+    fn lower_statement(
+        &mut self,
+        statement: &Statement,
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         match statement {
             Statement::TypeDeclaration(declaration)
                 if matches!(
@@ -4554,8 +4569,7 @@ impl Lowerer {
                 let saved_function_has_return = self.function_has_return;
                 let saved_in_function = self.in_function;
                 let saved_value_types = std::mem::take(&mut self.value_types);
-                let saved_return_types =
-                    std::mem::replace(&mut self.current_return_types, Vec::new());
+                let saved_return_types = std::mem::take(&mut self.current_return_types);
                 let saved_try_stack = std::mem::take(&mut self.try_stack);
                 let saved_loop_depth = self.loop_depth;
                 let saved_borrow_scopes = std::mem::take(&mut self.borrow_scopes);
@@ -5133,11 +5147,7 @@ impl Lowerer {
         }
 
         let last = block.statements.last().unwrap();
-        if Self::statement_returns_on_all_paths(last) {
-            return true;
-        }
-
-        false
+        Self::statement_returns_on_all_paths(last)
     }
 
     fn statement_returns_on_all_paths(statement: &Statement) -> bool {
@@ -5211,7 +5221,11 @@ impl Lowerer {
     /// name both backends compare against (`Value::Object.type_name` in the VM,
     /// `__nxl_type` in JavaScript). Annotations that runtime identity cannot
     /// distinguish are rejected here rather than silently mis-dispatching.
-    fn catch_runtime_type_name(&self, annotation: &str, span: Span) -> Result<String, Diagnostic> {
+    fn catch_runtime_type_name(
+        &self,
+        annotation: &str,
+        span: Span,
+    ) -> crate::diagnostic::DiagnosticResult<String> {
         let written = annotation.trim();
         if written.contains('<')
             || written.contains('[')
@@ -5402,7 +5416,7 @@ impl Lowerer {
         written: &str,
         span: Span,
         allow_type_parameters: bool,
-    ) -> Result<Type, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<Type> {
         let written = written.trim();
         if written.is_empty() {
             return Err(Diagnostic::error(
@@ -5539,7 +5553,7 @@ impl Lowerer {
         &self,
         constraints: &[crate::ast::GenericConstraint],
         parameters: &[String],
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         let mut seen = std::collections::HashSet::new();
         for constraint in constraints {
             if !parameters
@@ -5620,7 +5634,7 @@ impl Lowerer {
         resolved_arguments: &[Type],
         display: &str,
         span: Span,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         for constraint in &signature.constraints {
             let Some(index) = signature
                 .type_parameters
@@ -5770,7 +5784,7 @@ impl Lowerer {
         type_arguments: &[String],
         display: &str,
         span: Span,
-    ) -> Result<(Vec<Type>, Type, Vec<Type>), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<(Vec<Type>, Type, Vec<Type>)> {
         let expected = signature.type_parameters.len();
         if type_arguments.len() != expected {
             return Err(Diagnostic::error(
@@ -5898,7 +5912,7 @@ impl Lowerer {
     /// Diagnostic for an unresolved bare call. When a function with a similar
     /// name is declared in another loaded module, explain how to import it
     /// instead of only reporting the missing name.
-    fn unknown_function(&self, name: &str, span: Span) -> Diagnostic {
+    fn unknown_function(&self, name: &str, span: Span) -> Box<Diagnostic> {
         let diagnostic = Diagnostic::error(
             "NXL2002",
             format!("use of undeclared function '{name}'"),
@@ -5950,7 +5964,7 @@ impl Lowerer {
         callee: &str,
         arguments: &[Expression],
         span: Span,
-    ) -> Result<ValueId, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<ValueId> {
         if let Some(Some(arity)) = builtin_arity(callee) {
             if arguments.len() != arity {
                 return Err(Diagnostic::error(
@@ -6272,7 +6286,7 @@ impl Lowerer {
         argument_type: Type,
         parameter_type: Option<Type>,
         span: Span,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         if !self.type_contains_reference(argument_type, 0) {
             return Ok(());
         }
@@ -6315,7 +6329,7 @@ impl Lowerer {
     /// The names the program knows are candidates for a suggestion, so a
     /// misspelled type is one edit away from the name that was meant; a
     /// missing module is named instead.
-    fn unknown_type_diagnostic(&self, annotation: &str, span: Span) -> Diagnostic {
+    fn unknown_type_diagnostic(&self, annotation: &str, span: Span) -> Box<Diagnostic> {
         let diagnostic = Diagnostic::error("NXL2004", format!("unknown type '{annotation}'"), span);
         if let Some(help) = crate::hir::missing_module_help(annotation, &self.missing_modules) {
             return diagnostic.with_help(help);
@@ -6411,7 +6425,7 @@ impl Lowerer {
         receiver_type: Type,
         method: &str,
         span: Span,
-    ) -> Result<Option<(Vec<Type>, Type)>, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<Option<(Vec<Type>, Type)>> {
         let Some(signature) = self.method_signature(receiver_type, method).cloned() else {
             return Ok(None);
         };
@@ -6455,7 +6469,7 @@ impl Lowerer {
         receiver_type: Type,
         method: &str,
         span: Span,
-    ) -> Result<Option<(Vec<Type>, Type)>, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<Option<(Vec<Type>, Type)>> {
         if let Some((parameters, return_type)) =
             self.instantiated_method_signature(receiver_type, method, span)?
         {
@@ -6487,7 +6501,7 @@ impl Lowerer {
         arguments: &[Expression],
         lowered: &[ValueId],
         span: Span,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         if arguments.len() != parameters.len() {
             return Err(Diagnostic::error(
                 "NXL2009",
@@ -6535,7 +6549,7 @@ impl Lowerer {
         callee: ValueId,
         arguments: &[Expression],
         lowered: &[ValueId],
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         let Some(parameters) = self.closure_parameters.get(&callee).cloned() else {
             // An unresolved target: nothing is known about the parameters, so
             // the arguments cannot be checked statically.
@@ -6580,7 +6594,7 @@ impl Lowerer {
         name: &str,
         kind: BorrowKind,
         span: Span,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         if self
             .binding_state(name)
             .map(|state| state.moved)
@@ -6623,7 +6637,7 @@ impl Lowerer {
         name: &str,
         usage: BindingUse,
         span: Span,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         if self
             .binding_state(name)
             .map(|state| state.moved)
@@ -6644,7 +6658,7 @@ impl Lowerer {
         name: &str,
         usage: BindingUse,
         span: Span,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         match (self.active_borrow(name), usage) {
             (Some(BorrowKind::Mutable), _) => Err(Diagnostic::error(
                 "NXL2015",
@@ -6694,7 +6708,11 @@ impl Lowerer {
 
     /// Ensure `name` is backed by an allocated cell so a borrow can alias the
     /// binding rather than a copy. Returns the cell value.
-    fn ensure_boxed(&mut self, name: &str, span: Span) -> Result<ValueId, Diagnostic> {
+    fn ensure_boxed(
+        &mut self,
+        name: &str,
+        span: Span,
+    ) -> crate::diagnostic::DiagnosticResult<ValueId> {
         let value = self.lookup_value(name).ok_or_else(|| {
             Diagnostic::error("NXL2002", format!("use of undeclared name '{name}'"), span)
         })?;
@@ -6761,7 +6779,11 @@ impl Lowerer {
     }
 
     /// Type of a `*reference` read.
-    fn deref_type(&self, reference: ValueId, span: Span) -> Result<Type, Diagnostic> {
+    fn deref_type(
+        &self,
+        reference: ValueId,
+        span: Span,
+    ) -> crate::diagnostic::DiagnosticResult<Type> {
         let ty = self.value_type(reference);
         if let Some((target, _)) = self.reference_target(ty) {
             return Ok(target);
@@ -6784,7 +6806,7 @@ impl Lowerer {
         &mut self,
         reference: ValueId,
         span: Span,
-    ) -> Result<ValueId, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<ValueId> {
         let ty = self.deref_type(reference, span)?;
         let result = self.allocate();
         let instruction = Instruction::LoadMemory {
@@ -6804,7 +6826,7 @@ impl Lowerer {
         operand: &Expression,
         mutable: bool,
         span: Span,
-    ) -> Result<ValueId, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<ValueId> {
         let ExpressionKind::Name(name) = &operand.kind else {
             return Err(Diagnostic::error(
                 "NXL2015",
@@ -6863,7 +6885,11 @@ impl Lowerer {
     }
 
     /// Lower `move x`: read the value and invalidate the source binding.
-    fn lower_move(&mut self, operand: &Expression, span: Span) -> Result<ValueId, Diagnostic> {
+    fn lower_move(
+        &mut self,
+        operand: &Expression,
+        span: Span,
+    ) -> crate::diagnostic::DiagnosticResult<ValueId> {
         let ExpressionKind::Name(name) = &operand.kind else {
             return Err(Diagnostic::error(
                 "NXL2016",
@@ -7041,7 +7067,7 @@ impl Lowerer {
         &mut self,
         pattern: &Pattern,
         value_id: ValueId,
-    ) -> Result<ValueId, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<ValueId> {
         match &pattern.kind {
             PatternKind::Wildcard => Ok(self.bool_const(true, pattern.span)),
             PatternKind::Binding(name) => {
@@ -7277,7 +7303,7 @@ impl Lowerer {
         operator: crate::ast::AssignmentOperator,
         value: &Expression,
         span: Span,
-    ) -> Result<ValueId, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<ValueId> {
         let pointer = self.expression(reference)?;
         let pointer_type = self.value_type(pointer);
         let mutable = match pointer_type {
@@ -7381,7 +7407,7 @@ impl Lowerer {
     fn lower_place_object(
         &mut self,
         object: &Expression,
-    ) -> Result<(ValueId, Option<ValueId>), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<(ValueId, Option<ValueId>)> {
         if let ExpressionKind::Unary {
             operator: UnaryOperator::Deref,
             operand,
@@ -7449,7 +7475,7 @@ impl Lowerer {
         operator: crate::ast::AssignmentOperator,
         value: &Expression,
         span: Span,
-    ) -> Result<ValueId, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<ValueId> {
         enum Place<'a> {
             Field { object: ValueId, field: &'a str },
             Index { object: ValueId, index: ValueId },
@@ -7554,8 +7580,8 @@ impl Lowerer {
             _ => {
                 let read = match place {
                     Place::Field { object, field } => {
-                        let ty = self.inferred_field_type(object, &field);
-                        self.lower_field_get(object, &field, ty, target.span)
+                        let ty = self.inferred_field_type(object, field);
+                        self.lower_field_get(object, field, ty, target.span)
                     }
                     Place::Index { object, index } => {
                         let ty = self.inferred_element_type(object);
@@ -7692,7 +7718,7 @@ impl Lowerer {
         owner: &str,
         methods: &[crate::ast::Function],
         _span: Span,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         for method in methods {
             // A generic method's annotations name its own type parameters, so
             // they are resolved with those parameters in scope.
@@ -7773,7 +7799,7 @@ impl Lowerer {
         &mut self,
         owner: &str,
         method: &crate::ast::Function,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         let Some(method_name) = method.name.as_ref() else {
             return Err(Diagnostic::error(
                 "NXL2007",
@@ -7890,7 +7916,7 @@ impl Lowerer {
         type_name: &str,
         arguments: &[Expression],
         span: Span,
-    ) -> Result<ValueId, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<ValueId> {
         // User-facing messages use the short name; IR keeps the qualified one.
         let display = short_name(type_name);
         let declaration = find_type_declaration(&self.program, type_name).cloned();
@@ -8070,7 +8096,7 @@ impl Lowerer {
         callee_span: Span,
         span: Span,
         concurrent: bool,
-    ) -> Result<ValueId, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<ValueId> {
         // An `extern` (C ABI) function: emit a self-contained ForeignCall that
         // carries its library, symbol, and scalar signature inline.
         if let Some(foreign) = self.externs.get(qualified).cloned() {
@@ -8350,7 +8376,11 @@ impl Lowerer {
     /// Lower `spawn expr`: plain and module-qualified function calls run on a
     /// worker thread; method calls too (receiver evaluated eagerly); anything
     /// else evaluates now and wraps in a completed task.
-    fn lower_spawn(&mut self, inner: &Expression, span: Span) -> Result<ValueId, Diagnostic> {
+    fn lower_spawn(
+        &mut self,
+        inner: &Expression,
+        span: Span,
+    ) -> crate::diagnostic::DiagnosticResult<ValueId> {
         if let ExpressionKind::Call {
             callee,
             type_arguments,
@@ -8464,7 +8494,7 @@ impl Lowerer {
         &mut self,
         block: &crate::ast::Block,
         span: Span,
-    ) -> Result<ValueId, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<ValueId> {
         // Snapshot first so lowering the body cannot disturb it.
         // Function markers (u32::MAX) are not values.
         let mut captured: Vec<String> = self
@@ -8575,14 +8605,17 @@ impl Lowerer {
     /// Lower `Type.Variant(args)` given the resolved qualified type name.
     fn lower_enum_variant_call(
         &mut self,
-        qualified_type: &str,
-        display_type: &str,
-        variants: &[(String, Vec<String>)],
-        variant: &str,
-        type_arguments: &[String],
+        target: EnumVariantTarget<'_>,
         arguments: &[Expression],
         span: Span,
-    ) -> Result<ValueId, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<ValueId> {
+        let EnumVariantTarget {
+            qualified_type,
+            display_type,
+            variants,
+            variant,
+            type_arguments,
+        } = target;
         let type_parameters = find_type_declaration(&self.program, qualified_type)
             .map(|declaration| declaration.type_parameters.clone())
             .unwrap_or_default();
@@ -8752,7 +8785,7 @@ impl Lowerer {
         type_arguments: &[String],
         arguments: &[Expression],
         span: Span,
-    ) -> Result<ValueId, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<ValueId> {
         match chain {
             [name] => {
                 let qualified = crate::project::qualify(module, name);
@@ -8846,11 +8879,13 @@ impl Lowerer {
                     });
                 match variants {
                     Some(variants) => self.lower_enum_variant_call(
-                        &qualified_type,
-                        type_name,
-                        &variants,
-                        variant,
-                        type_arguments,
+                        EnumVariantTarget {
+                            qualified_type: &qualified_type,
+                            display_type: type_name,
+                            variants: &variants,
+                            variant,
+                            type_arguments,
+                        },
                         arguments,
                         span,
                     ),
@@ -8867,7 +8902,7 @@ impl Lowerer {
 
     /// Diagnostic for a type that a module does not declare, with a
     /// "did you mean" suggestion or the missing module path.
-    fn unknown_module_type(&self, module: &str, name: &str, span: Span) -> Diagnostic {
+    fn unknown_module_type(&self, module: &str, name: &str, span: Span) -> Box<Diagnostic> {
         let diagnostic = Diagnostic::error(
             "NXL2002",
             format!("unknown type '{name}' in module '{module}'"),
@@ -8902,7 +8937,7 @@ impl Lowerer {
         annotation: &str,
         actual: Type,
         span: Span,
-    ) -> Result<(), Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<()> {
         if let Some(expected) = self.resolve_type(annotation) {
             // Register before rendering so a mismatch on `Box<Int>` prints the
             // written argument list rather than `Box<unresolved>`.
@@ -8944,7 +8979,10 @@ impl Lowerer {
         })
     }
 
-    fn expression(&mut self, expression: &Expression) -> Result<ValueId, Diagnostic> {
+    fn expression(
+        &mut self,
+        expression: &Expression,
+    ) -> crate::diagnostic::DiagnosticResult<ValueId> {
         match &expression.kind {
             ExpressionKind::Integer(value) => {
                 Ok(self.constant(Constant::Integer(*value), Type::Int, expression.span))
@@ -9389,11 +9427,13 @@ impl Lowerer {
                             match variants {
                                 Some(variants) => {
                                     return self.lower_enum_variant_call(
-                                        &qualified_type,
-                                        type_name,
-                                        &variants,
-                                        variant,
-                                        &[],
+                                        EnumVariantTarget {
+                                            qualified_type: &qualified_type,
+                                            display_type: type_name,
+                                            variants: &variants,
+                                            variant,
+                                            type_arguments: &[],
+                                        },
                                         &[],
                                         expression.span,
                                     );
@@ -9761,11 +9801,13 @@ impl Lowerer {
                                 ));
                             }
                             return self.lower_enum_variant_call(
-                                &qualified,
-                                type_name,
-                                &variants,
-                                variant,
-                                type_arguments,
+                                EnumVariantTarget {
+                                    qualified_type: &qualified,
+                                    display_type: type_name,
+                                    variants: &variants,
+                                    variant,
+                                    type_arguments,
+                                },
                                 arguments,
                                 expression.span,
                             );
@@ -10709,7 +10751,7 @@ impl Lowerer {
                         .collect::<Vec<_>>()
                         .join(", ");
                     self.pending_type_collision = Some(
-                        Diagnostic::error(
+                        *Diagnostic::error(
                             "NXL3002",
                             format!(
                                 "type identity collision: '{base_name}<{existing}>' and '{base_name}<{incoming}>' share the same instance fingerprint"
@@ -11076,7 +11118,7 @@ impl Lowerer {
         bindings: &HashMap<String, Type>,
         missing_help: &str,
         span: Span,
-    ) -> Result<HashMap<String, String>, Diagnostic> {
+    ) -> crate::diagnostic::DiagnosticResult<HashMap<String, String>> {
         let mut written = HashMap::with_capacity(params.len());
         for parameter in params {
             let Some(ty) = bindings.get(parameter) else {
