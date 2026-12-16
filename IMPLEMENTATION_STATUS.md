@@ -1,6 +1,10 @@
 # Implementation Status Matrix
 
-This matrix reflects the actual repository state, not the intended architecture.
+This matrix is a historical/summary status view and is **not** the authoritative production-readiness or conformance record.
+
+- Authoritative language conformance: `specifications/language-conformance.md` (reconciled P4R.5, 2026-12-16, dirty worktree evidence).
+- Production/readiness claims: `dist/PRODUCTION_READINESS.md` and Phase 4R reports (evidence-scoped; no blanket production declaration).
+- Some counts/statements below are historical snapshots and may be stale relative to current workspace evidence.
 
 ## P02 architecture decisions
 

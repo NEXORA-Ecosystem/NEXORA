@@ -15,8 +15,10 @@ The canonical description is [specifications/nxl-grammar.ebnf](../specifications
 
 Parsing is broader than lowering. Forms that parse but are not lowered are
 listed per phase below; they report `NXL2007` rather than being silently
-ignored. In particular, `?.`, map/set literals, tuple values/patterns, `null`,
-and `yield` are syntax-only today.
+ignored. In particular, `?.`, set literals, tuple values/patterns, `null`,
+and `yield` are syntax-only today. String-keyed map literals (`{ "k": v }`)
+are implemented (lowered to `std.collections.empty_map`/`insert`; homogeneous
+values, String keys only).
 
 Every construct the parser accepts is classified in
 [`specifications/language-conformance.md`](../specifications/language-conformance.md):
@@ -100,7 +102,7 @@ Implemented end-to-end in `nir.rs`/`vm.rs`/`backend.rs` (JS), tested in
 - gradual operators: `Unknown`-typed values (untyped params, dynamic reads)
   allow arithmetic/comparison/equality with runtime checking; statically bad
   combinations still fail with NXL2001; `%` works on integers
-- limits: tuple/set/map literals, tuple/array patterns, bindings in
+- limits: set/tuple literals, tuple/array patterns, bindings in
   `|`-patterns, nested compound patterns beyond one level, `new`, `?.`,
   `for-in` and `try` in the Rust backend. `for-in` loops are emitted natively
   by the JavaScript backend (Phase 6)
@@ -366,10 +368,13 @@ The following behaviours are intentional and covered by regression tests in
   segment is `Int`, `Float`, `Bool`, `String` or `Void` is rejected with
   `NXL3003`; a user type with a primitive name cannot be distinguished from a
   primitive at runtime.
-- **Tuples, maps and sets.** Tuple annotations are resolvable but tuple values
-  and tuple runtime support are not implemented. `Map<K, V>` is an
-  annotation-level container with a tagged identity; there are no map/set
-  literals or runtime operations. Unsupported value construction fails closed.
+- **Tuples and sets.** Tuple annotations are resolvable but tuple values
+  and tuple runtime support are not implemented. Set literals are not
+  implemented. Unsupported value construction fails closed.
+- **Maps.** `Map<K, V>` is a supported String-keyed runtime container. Map
+  literals (`{ "k": v }`) and `std.collections` map operations are implemented
+  for homogeneous values with String keys; non-string keys and heterogeneous
+  value types are rejected.
 - **`Option` / `Result` are annotation-only.** They resolve, nest and
   round-trip through diagnostics, but NXL has no option/result constructors in
   this phase and no runtime representation for them.

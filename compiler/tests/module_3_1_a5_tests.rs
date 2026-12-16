@@ -335,7 +335,7 @@ fn a5_literals_and_collections_are_implemented() {
 }
 
 #[test]
-fn a5_map_literals_are_now_lowered_but_sets_and_tuples_are_refused() {
+fn a5_map_literals_are_now_lowered_and_set_tuple_literals_remain_refused() {
     // P1.2 lowered String-keyed map literals; set and tuple literals remain
     // parsed but unsupported.
     compile_ok(

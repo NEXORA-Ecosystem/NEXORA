@@ -2,14 +2,13 @@
 
 Module: 3.1 (A5) — Language Completeness
 Status: authoritative inventory of the accepted NXL language as implemented
-Evidence date: 2026-11-11, working tree based on commit `cacef4e` plus the
-Module 3.0 Gate 2, A2, A3 and A4 changes
+Evidence date: 2026-12-16 (P4R.5 reconciliation). Historical baseline: 2026-11-11 working tree based on commit `cacef4e` plus Module 3.0 Gate 2/A2-A4 changes; rows reconciled in P4R.5 against current implementation/tests in this workspace (dirty/uncommitted worktree, not a committed release baseline).
 
 This matrix is the evidence-based answer to "what does NEXORA actually
 implement?". It covers every construct the parser accepts
 (`specifications/nxl-grammar.ebnf`), and for each one records the AST form,
 the lowering status, the runtime status, the backend status and the
-documentation status.
+evidence/status classification.
 
 The inventory was produced by running one small program per construct through
 the whole pipeline (`nxl check`, `nxl run`, `nxl build`) and comparing the
@@ -102,7 +101,7 @@ change in this matrix fails the conformance suite.
 | Array literal | `ExpressionKind::Array` | lowered, element types checked | yes | yes | Implemented | `language_frontend_tests` |
 | Object literal (struct construction) | `ExpressionKind::Object` | lowered, field types checked | yes | yes | Implemented | `language_frontend_tests` |
 | Generic object literal (`Box<Int> { … }`) | `ExpressionKind::Object` | lowered, instantiated | yes | yes | Implemented | `generics_tests` |
-| Map literal (`{ "k": v }`) | `ExpressionKind::Map` | refused (`NXL2007`) | — | — | Parsed but not lowered | `this expression is parsed but is not lowered yet` |
+| Map literal (`{ "k": v }`, String keys) | `ExpressionKind::Map` | lowered to `std::collections::empty_map`/`insert` (String keys, homogeneous values) | yes | yes | Implemented | `module_3_1_a5_tests::a5_map_literals_are_now_lowered_but_sets_and_tuples_are_refused`, `language_frontend_tests` |
 | Set literal (`{ v, … }`) | `ExpressionKind::Set` | refused (`NXL2007`) | — | — | Parsed but not lowered | `this expression is parsed but is not lowered yet` |
 | Tuple literal and tuple expression | `ExpressionKind::Tuple` | refused (`NXL2007`) | — | — | Parsed but not lowered | `this expression is parsed but is not lowered yet` |
 | Closure literal | `ExpressionKind::Function` | lowered, parameters and result type checked | yes | yes | Implemented | A4 suite |
@@ -144,7 +143,7 @@ change in this matrix fails the conformance suite.
 | `Array<T>`, `[T]` | `TypeAnnotation` | lowered, element type checked | yes | yes | Implemented | `language_frontend_tests` |
 | `Option<T>` / `Optional<T>` | `TypeAnnotation` | recognised as one identity; no value exists | — | — | Partially implemented | no `Some`/`None`, no pattern |
 | `Result<T, E>` | `TypeAnnotation` | recognised as an identity; no value exists | — | — | Partially implemented | no `Ok`/`Err` |
-| `Map<K, V>` | `TypeAnnotation` | recognised as an identity; no value exists | — | — | Partially implemented | map literals are refused |
+| `Map<K, V>` | `TypeAnnotation` | recognised as an identity; String-keyed map values are supported (literals + `std.collections`) | yes | yes | Implemented (String keys only; homogeneous values) | `module_3_1_a5_tests`, `language_frontend_tests` |
 | `(A, B)` tuple type | `TypeAnnotation` | recognised as an identity; no value exists | — | — | Partially implemented | tuple expressions are refused |
 | `Char`, `Byte`, `Date`, `Time`, `Duration` | `TypeAnnotation` | refused (`NXL2004`) | — | — | Not implemented | `unknown type 'Char'` |
 | `&T`, `&mut T` | `TypeAnnotation` | lowered, borrow checked | yes | yes | Implemented | `ownership_tests` |
@@ -157,6 +156,10 @@ change in this matrix fails the conformance suite.
 | Nested module paths, module aliases, selected imports | Implemented | A2 suite |
 | Cross-module types, functions, impl blocks, generics, generic methods | Implemented | A2 suite, A3 suite |
 | `std.math`, `std.strings`, `std.crypto` | Implemented (VM and JS) | `language_frontend_tests` stdlib parity |
+| `std.collections` (lists + String-keyed maps) | Implemented (VM and JS; callback ops runtime-executed) | `language_frontend_tests`, `stdlib.rs` |
+| `std.json` | Implemented (VM and JS) | `language_frontend_tests`, `stdlib.rs` |
+| `std.nuf` | Implemented (pure transforms; no blocking I/O) | `language_frontend_tests`, `stdlib.rs` |
+| `std.db` | Experimental / VM-only (SQLite verified by workspace evidence; other drivers code-present but unverified) | `stdlib.rs`, `phase_3_task_api_tests.rs`, P4R.3 report |
 | `std.http`, `std.networking`, `std.concurrency` | Experimental (VM only) | refused by the JS backend with `NXL2007` |
 | Relative imports, privacy, re-exports | Not implemented | documented as limits in `docs/04-language-reference.md` |
 
@@ -165,9 +168,9 @@ change in this matrix fails the conformance suite.
 | Backend | Status | Evidence |
 | --- | --- | --- |
 | VM | Implemented (authoritative runtime) | every suite runs on it |
-| JavaScript | Partially implemented: the documented subset | `language_frontend_tests` JS parity, `backend_wiring_tests` |
+| JavaScript | Partially implemented: the documented subset | `language_frontend_tests` (JS parity cases), `backend_wiring_tests` (wiring/smoke), A5/A6 conformance suites |
 | WebAssembly | Partially implemented: a core subset | `wasm_backend_tests` |
-| Rust | Partially implemented: a small straight-line subset | `backend_wiring_tests`; everything else is refused with `NXL2007` |
+| Rust | Partially implemented: a small straight-line subset + limited control-flow/error cases | `p6_rust_tests.rs`, `backend_wiring_tests`; unsupported forms refused with `NXL2007` |
 
 ## Deliberate deferrals
 
@@ -179,7 +182,7 @@ supported:
 | --- | --- | --- |
 | Bitwise and shift operators | The runtimes have no path for them; the grammar keeps the spelling for a later semantics decision. | `NXL2001` "operator '&' is not supported yet" |
 | `in`, `is`, `..` operators | Same: the grammar defines them, the language has no semantics. | `NXL2001` "operator 'in' is not supported yet" |
-| Map and set literals | There is no map or set *value* in the NXL runtime yet; the literal would have no representation. | `NXL2007` |
+| Set literals | There is no set *value* in the NXL runtime yet; the literal would have no representation. | `NXL2007` |
 | Tuple values | A tuple would need a runtime representation, a pattern form and backend support; the annotation is recognised meanwhile. | `NXL2007` |
 | `Option`/`Result` values | The types are recognised; the constructors (`Some`/`None`, `Ok`/`Err`) and their patterns are not designed yet. | `NXL2007` |
 | `null` and `?.` | Nullability is explicit in NEXORA; a null value would contradict `Option<T>`. | `NXL2007` |
@@ -200,7 +203,7 @@ so that a later change does not reintroduce them.
 | The specification's trait and interface example omitted the `;` after a method signature, so it was not a valid program. | The example was corrected. |
 | The specification's `where T: Greeter` example used a trait it did not declare. | The example now declares the trait. |
 | The specification's generic-method example implemented the same trait twice for one type, which the compiler rejects as a duplicate method. | The examples were split into two programs. |
-| The specification showed a map and a set literal as working code, and an uninitialised `Option` binding. | Both are now marked as fragments or as not lowered. |
+| The specification showed a set literal as working code, and an uninitialised `Option` binding. | Both are now marked as fragments or as not lowered. String-keyed map literals are implemented; stale map/set-literal wording was reconciled in P4R.5. |
 | The matrix classified the `match` expression as implemented; only the statement form lowers. | The matrix now classifies the two forms separately. |
 | The JavaScript backend passed a closure's whole capture array where the captured value was expected, so a closure that captured a value returned the wrong result there (`101` instead of `11`). | The capture is destructured positionally; the VM and the JavaScript backend now agree. |
 
