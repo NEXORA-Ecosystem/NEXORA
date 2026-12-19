@@ -1,4 +1,4 @@
-# NEXORA / NXL — Linux and macOS
+# NEXORA / NXL â€” Linux and macOS
 
 This package contains the NXL compiler for the platform named in the archive
 name (`linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64`).
@@ -39,7 +39,7 @@ If you prefer a different location:
 
 ## Verify
 
-Open a new terminal (or run `source ~/.nexora/env`), then:
+Open a new terminal (or run `source ~/.nexora/env`), then (the installer adds `nxlc` to your user PATH):
 
 ```bash
 nxlc --version

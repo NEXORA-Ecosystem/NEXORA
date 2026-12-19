@@ -798,7 +798,7 @@ pub fn help_text() -> String {
     r#"NEXORA / NXL compiler and toolchain
 
 USAGE:
-    nxl <COMMAND> [OPTIONS]
+    nxlc <COMMAND> [OPTIONS]
 
 COMMANDS:
     new [<target>] <name>  Create a project (targets: console, web, mobile)

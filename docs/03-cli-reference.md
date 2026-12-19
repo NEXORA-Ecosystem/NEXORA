@@ -1,8 +1,11 @@
-# CLI Reference
+﻿# CLI Reference
 
-The compiler binary is `nxlc`. It also answers to `nexora`: the program reads
-its own invocation name, so a copy or symlink called `nexora` runs the same
-commands. The release installers create only `nxlc`.
+The compiler binary is `nxlc`. It also accepts invocation as `nexora` when the
+program is launched under that name (the program reads its own invocation
+name), but the release/install scripts in this repository install `nxlc` only.
+Use `nxlc` in install/CI/scripts unless you explicitly created a `nexora`
+alias. The `--help` usage banner currently prints `nxl <COMMAND>`; treat `nxlc`
+as the installed command name.
 
 ## Project commands
 
@@ -76,7 +79,7 @@ confirmation: an interactive prompt, or `--yes` for scripts and CI (NXL12010).
 
 | Command | Status |
 | --- | --- |
-| `serve` | NUF server. Serves the routes the project declares in `nxl.toml` (`[[route]]`), with `/openapi.json` describing them. A project with no routes gets the demonstration routes. Renders the declared layout and 404 page; every response carries `nosniff`, `referrer-policy: strict-origin-when-cross-origin` and `x-frame-options: DENY`. Not a development server with hot reload — that is `dev`. |
+| `serve` | NUF server. Serves the routes the project declares in `nxl.toml` (`[[route]]`), with `/openapi.json` describing them. A project with no routes gets the demonstration routes. Renders the declared layout and 404 page; every response carries `nosniff`, `referrer-policy: strict-origin-when-cross-origin` and `x-frame-options: DENY`. Not a development server with hot reload â€” that is `dev`. |
 | `lsp` | Language server (NLS). The CLI entry point validates initialisation. |
 | `ide` | Print the IDE capability sources. |
 | `bridge` | Print FFI bridge status. |
@@ -87,7 +90,7 @@ confirmation: an interactive prompt, or `--yes` for scripts and CI (NXL12010).
 | Code | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | Failure — a program error, a failed check, or a refused operation |
+| 1 | Failure â€” a program error, a failed check, or a refused operation |
 | 2 | Usage error (missing or invalid arguments) |
 
 Commands that cannot do what was asked exit non-zero. Unsupported operations
@@ -111,7 +114,7 @@ not happen.
 <name>/
   nxl.toml              [package] metadata plus the [[route]] table served by `serve`
   pages/                one .nxlhtml template per route
-  layouts/main.nxlhtml  nav, brand, <title>, footer — wrapped around every page
+  layouts/main.nxlhtml  nav, brand, <title>, footer â€” wrapped around every page
   src/main.nxl          boot sequence; prints the log the page is built from
   src/app/config.nxl    name, tagline and features
   src/app/routes.nxl    the routes the dev server exposes
@@ -127,8 +130,8 @@ not happen.
 
 Two commands serve it, and they are different servers:
 
-- `nxlc serve` renders the `[[route]]` table in `nxl.toml` — the pages in
-  `pages/`, with the declared layout and 404 — as finished HTML.
+- `nxlc serve` renders the `[[route]]` table in `nxl.toml` â€” the pages in
+  `pages/`, with the declared layout and 404 â€” as finished HTML.
 - `nxlc dev` serves the browser program: it compiles `src/` to JavaScript,
   serves `public/`, and reloads on edits. It falls back to its own generated
   page for projects that have no `public/` directory. See

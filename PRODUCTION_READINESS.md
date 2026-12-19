@@ -1,4 +1,4 @@
-# Production Readiness Matrix
+﻿# Production Readiness Matrix
 
 Scope: this matrix covers the NXL language and compiler toolchain (the
 `compiler/` crate). NEXORA subsystems that are not part of the compiler are
@@ -7,15 +7,15 @@ listed separately at the end; their detailed evidence lives in
 
 Status vocabulary (used exactly, nowhere else in this file):
 
-- **Implemented** — the feature works end-to-end on the authoritative runtime
+- **Implemented** â€” the feature works end-to-end on the authoritative runtime
   and is covered by automated tests.
-- **Partially implemented** — a working subset exists and the gaps are listed.
-- **Experimental** — works, but the model or its guarantees are still changing.
-- **Parsed but not lowered** — the parser accepts the syntax; compilation
+- **Partially implemented** â€” a working subset exists and the gaps are listed.
+- **Experimental** â€” works, but the model or its guarantees are still changing.
+- **Parsed but not lowered** â€” the parser accepts the syntax; compilation
   reports `NXL2007` instead of producing semantics.
-- **Unsupported** — deliberately refused or absent, with an explicit
+- **Unsupported** â€” deliberately refused or absent, with an explicit
   diagnostic where a source form exists.
-- **Not implemented** — no parser, lowering or runtime support exists.
+- **Not implemented** â€” no parser, lowering or runtime support exists.
 
 Evidence date: 2026-11-09, working tree based on commit `8572d5f` plus the
 Module 2.7 changes (WP-A through WP-E).
@@ -121,7 +121,7 @@ and the per-test classification are in `PROGRAMME_B_PHASE_2_CLOSEOUT_REPORT.md`.
 - `cargo test --workspace --no-fail-fast`: exit 101, **environment-blocked** at
   the same dependency build; 0 tests executed, 0 passed, 0 failed.
 - Toolchain present but off PATH: cargo/rustc 1.100.0; Python 3.15.2; Node 26.13.1.
-- Formal acceptance: **not accepted** — no owner approval artefact was found.
+- Formal acceptance: **not accepted** â€” no owner approval artefact was found.
 
 Incompletely tested (untested risks, not demonstrated defects unless stated):
 concurrent handler/cache behaviour, handler-supplied header safety, request
@@ -174,6 +174,46 @@ Explicit owner authorisation covered PR-5 formatting, the Phase 2 Clippy
 findings, backlog classification, and full re-verification. No Git mutation,
 release, or formal acceptance occurred.
 
+### Update: Programme B Phase 4R CI/quality traceability (2026-12-16, P4R.6)
+
+This is a traceability reconciliation only. It does **not** declare production
+readiness, release readiness, or phase closure.
+
+### Update: Programme B Phase 4R installation/operations + release-doc reconciliation (2026-12-19, P4R.7/P4R.8)
+
+This is a documentation/traceability reconciliation only. It does **not** declare
+production readiness, release readiness, Phase 3 acceptance closure, or phase closure.
+
+- **P4R.7 (installation/operations):** source installer/docs/CLI-help command-name and version-stamp drift was reconciled (`nxlc` installed command; source installers stamped `0.1.1`; `nxlc <COMMAND>` help usage). Clean-machine installation and packaged-binary repeatability remain unverified evidence gaps. Packaged `dist/windows-x64/install.ps1` was intentionally left unchanged to avoid checksum/artifact mismatch.
+- **P4R.8 (release/doc evidence):** stale root/dist release/readiness snapshots (`RELEASE_NOTES.md`, `FINAL_RELEASE_REPORT.md`, `dist/RELEASE_NOTES.md`, `dist/FINAL_RELEASE_REPORT.md`, `dist/PRODUCTION_READINESS.md`, `dist/INSTALLATION_INSTRUCTIONS.md`) were reconciled to historical/non-certifying status with pointers to authoritative evidence.
+- **Acceptance/governance state remains unchanged:** Phase 3 acceptance is recorded but unsigned (owner name/signature/date blank in `PROGRAMME_B_PHASE_3_FORMAL_ACCEPTANCE_CHECKLIST.md`). Phase 4 is not authorised/closed by this update.
+- **Evidence boundary:** dirty-worktree gates were green in P4R verification (fmt/clippy exit 0; full workspace 1329 passed, 0 failed). This is not committed-HEAD CI-green evidence until committed and re-verified on that revision.
+
+- **Committed HEAD evidence (historical):** earlier remediation reports recorded
+  the Clippy gate as red at/around committed baselines (294 findings / exit 101
+  in pre-remediation context). That remains historical committed-state evidence.
+- **Current dirty-worktree evidence (this workspace):** Clippy C1-C5 remediation
+  and Phase 4R work are present as uncommitted changes. In this dirty worktree,
+  the exact CI-equivalent Clippy gate
+  cargo +stable-x86_64-pc-windows-msvc clippy --all-targets -- -D warnings
+  passed with exit   and no warnings in P4R.4/P4R.5 verification runs, and the
+  full workspace tests passed (p4r5_full_workspace.log: 53 blocks, 1329 passed,
+  0 failed). These results apply to the dirty worktree, not committed HEAD.
+- **CI workflow:** .github/workflows/ci.yml already uses the exact Clippy gate
+  (-D warnings), --workspace --no-fail-fast tests, and a no-fail-fast OS
+  matrix. No workflow weakening was made in P4R.6.
+- **Local script parity (P4R.6):** scripts/ci.ps1 was reconciled to the CI
+  command set (mt --all -- --check, clippy -D warnings,
+  	est --workspace --no-fail-fast, release build) and now states it is a
+  single-machine mirror (not an OS-matrix substitute).
+- **Release packaging scripts:** scripts/package-release.ps1 / .sh already run
+  fmt/clippy/tests before packaging by default; -SkipTests remains local-iteration
+  only and must not be used as release-grade evidence.
+
+**Interpretation rule:** do not present this dirty-worktree green result as
+committed-HEAD or CI-green-for-HEAD evidence until the relevant changes are
+committed and verified on that committed revision.
+
 - Formatting: `cargo +stable-x86_64-pc-windows-msvc fmt --all -- --check` exits
   **0**. PR-5 is fixed by rustfmt-only changes in the five previously listed
   files; no source logic or test logic changed.
@@ -190,22 +230,23 @@ release, or formal acceptance occurred.
   concurrently on this host; that target passed 6/6 in 73.24 s in isolation.
   No test was skipped. An interrupted build left one corrupt `.pdb`, removed
   before the final run; neither issue is a source regression.
-- Clippy: `cargo +stable-x86_64-pc-windows-msvc clippy --all-targets -- -D
-  warnings` still exits **101**, now with **294** pre-existing errors (278
+- Clippy (historical snapshot at that time): `cargo +stable-x86_64-pc-windows-msvc clippy --all-targets -- -D
+  warnings` exited **101** with **294** pre-existing errors (278
   `result_large_err`, 3 `too_many_arguments`, 2 `needless_borrow`, 2
-  `manual_is_multiple_of`, and 9 single-instance lints). Dominant files:
-  `nir.rs` 59, `parser.rs` 56, `cli.rs` 54, `wasm_backend.rs` 36, `mobile.rs`
-  23, `backend.rs` 19. The CI gate remains red and needs separate treatment.
+  `manual_is_multiple_of`, and 9 single-instance lints). Dominant files at the
+  time: `nir.rs` 59, `parser.rs` 56, `cli.rs` 54, `wasm_backend.rs` 36, `mobile.rs`
+  23, `backend.rs` 19. This was a red CI-gate snapshot for that baseline.
 - Clippy baseline: a read-only comparison against parent `2a7f65b` produced the
   same **294** findings by file and lint, with zero findings unique to the
   current tree. See `PROGRAMME_B_PHASE_2_CLIPPY_BASELINE_COMPARISON_REPORT.md`.
-  This confirms the pre-existing classification but does not waive the backlog
-  or turn CI green.
+  This confirms the pre-existing classification but does not waive the backlog.
+- Current dirty-worktree update (P4R.6, 2026-12-16): see "Programme B Phase 4R
+  CI/quality traceability" above. The exact Clippy gate is green in this
+  uncommitted worktree; this is not committed-HEAD evidence.
 - Formal acceptance: **approved with documented exceptions** by explicit owner
   decision in `PROGRAMME_B_PHASE_2_OWNER_ACCEPTANCE.md`. Formatting and all test
-  gates are green; Clippy remains red on the accepted 294-error backlog. No
-  release tag, production-readiness claim, or 1.0 readiness claim was made.
-  Phase 3 still requires separate written authorisation.
+  gates are green. No release tag, production-readiness claim, or 1.0 readiness
+  claim was made. Phase 3 still requires separate written authorisation.
 
 ### Programme B Phase 3 verification (2026-11-30)
 
@@ -289,8 +330,8 @@ addressed by an authorised change.
 
 | # | Defect | Evidence | Assessment and recommended treatment |
 | --- | --- | --- | --- |
-| PR-1 | The CI Clippy gate is red: `.github/workflows/ci.yml` runs `cargo clippy --all-targets -- -D warnings`, and the 2026-11-28 MSVC-host run reports 294 errors. | 278 are `result_large_err`; the two Phase 2 findings were fixed, and the rest are pre-existing findings spread over multiple compiler sources and test files. | **Investigated.** `CliError` is 224 bytes (152 before A6), over the lint's 128-byte threshold, so the lint fired before the A-series as well. The threshold cannot be met without changing the type's shape: the realistic options are (a) `CliResult<T> = Result<T, Box<CliError>>`, (b) boxing the string fields, or (c) a targeted `#[allow]` on a deliberate design choice. (a) is the smallest behavioural change — field access auto-derefs, so most call sites and tests are unaffected — but it changes the CLI's public error type and adds one allocation per failure, which is on a cold path. (b) shrinks without an allocation but touches every construction site. (c) is suppression and is explicitly not the answer. Recommendation: (a), as its own change, with the API impact measured and documented. |
-| PR-2 | The language specification described `std.list` builtins that do not exist. | A repository-wide search found the claim and nothing else. | **Fixed.** Module 3.1 (B1) removed the `std.list` claim; Programme B P1.1 made the corrected text true rather than merely honest: the specification §16 and `docs/04-language-reference.md` now document the implemented `std.collections` operations, and a second false claim (`std.map` builtins) found in the same sections was removed. P1.2 extended both documents with the implemented map operations, map literals, the `Map<K, V>` type and the `NXL11018` missing-key code. |
+| PR-1 | Historical (2026-11-28 baseline): the CI Clippy gate was red (`.github/workflows/ci.yml` runs `cargo clippy --all-targets -- -D warnings`; MSVC-host run reported 294 errors). Current dirty worktree (P4R.4/P4R.5/P4R.6 evidence, 2026-12-16): the exact Clippy gate passes with exit `0` and no warnings, and full workspace tests pass (1329/0). Committed HEAD has not been re-verified by this report. | 278 of the historical 294 were `result_large_err`; the two Phase 2 findings were fixed earlier, and remaining findings were remediated in the uncommitted Clippy C1-C5/P4R worktree. | **Historically investigated; remediated in dirty worktree (uncommitted).** Do not claim committed-HEAD CI green until the remediation is committed and re-verified on that revision. The historical shape/options note is retained in earlier reports; this row now tracks traceability state, not an open lint backlog in the current worktree. |
+| PR-2 | The language specification described `std.list` builtins that do not exist. | A repository-wide search found the claim and nothing else. | **Fixed.** Module 3.1 (B1) removed the `std.list` claim; Programme B P1.1 made the corrected text true rather than merely honest: the specification Â§16 and `docs/04-language-reference.md` now document the implemented `std.collections` operations, and a second false claim (`std.map` builtins) found in the same sections was removed. P1.2 extended both documents with the implemented map operations, map literals, the `Map<K, V>` type and the `NXL11018` missing-key code. |
 | PR-3 | NXL cannot reach the web framework, the database or the HTTP layer from NXL code. | The HTTP Phase 0 audit: the framework, the servers and the drivers are Rust-side; NXL had no request/response types, no maps, no JSON values and no collection operations. | **Open by design.** P1.2 made the source-level map value real (literal, `Map<K, V>` type, operations, key iteration, order-independent equality); P1.3 made JSON values real (`std::json::parse`/`stringify`, with the JSON parser's own defects fixed); P1.4 exposed the NUF request and response values as ordinary maps (`std::nuf::*`), so an NXL program can build and inspect an entire HTTP response; P1.5 exposes the NDB layer as `std::db` (`open`/`query`/`execute`/`script`/`close`), so an NXL program can read and write the project's configured database with rows as ordinary maps. Blocking I/O (the database bridge and the HTTP client) stays VM-only with JavaScript rejected at compile time; the pure data transforms (`std::nuf`, `std::json`) run on both backends. |
 | PR-4 | The `http_tests` and `nls_tests` suites are flaky under the parallel workspace run. | Both bind ports; both pass in isolation (16/16, 20/20) and both have failed intermittently in full runs. | **Open.** A scheduling flake, not a code defect; it should be made deterministic (a fixed or ephemeral-port discipline with a retry) so a red full run always means a real failure. |
 | PR-5 | Phase 2 source is not rustfmt-clean. | `cargo fmt --all -- --check` exited 1 with diffs in `compiler/src/handler.rs`, `src/lib.rs`, `src/vm.rs`, `src/web.rs` and `compiler/tests/phase_2_handler_tests.rs`. | **Fixed (2026-11-28).** Rustfmt-only remediation applied under explicit authorisation; `cargo +stable-x86_64-pc-windows-msvc fmt --all -- --check` now exits 0. No source or test logic changed. |
@@ -301,3 +342,4 @@ environment-blocked in the 2026-11-09 run (`python` was not installed on that
 host) and were reported as failures, never as passes. Python 3.15.2 is present
 on the current host, and the 2026-11-28 MSVC-host workspace run has a current
 result: `ffi_tests` passed.
+

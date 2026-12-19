@@ -1,4 +1,4 @@
-# NEXORA / NXL
+﻿# NEXORA / NXL
 
 <p align="center">
   <img src="dist-brand/nxl-logo.png" width="128" height="128" alt="The NEXORA logo: a cyan &lt;/&gt; inside a ring, on a rounded navy tile">
@@ -8,22 +8,22 @@ An open-source programming language and toolchain: a compiler, a bytecode VM,
 a JavaScript backend, a package manager, a REPL and a development server.
 
 ```bash
-nexora new console hello
+nxlc new console hello
 cd hello
-nexora run        # Hello, NXL!
+nxlc run        # Hello, NXL!
 ```
 
 ```bash
-nexora new web site
+nxlc new web site
 cd site
-nexora dev        # a landing page at http://127.0.0.1:3000
+nxlc dev        # a landing page at http://127.0.0.1:3000
 ```
 
 ```bash
-nexora new mobile my-app
+nxlc new mobile my-app
 cd my-app
-nexora test
-nexora build --target android   # an APK for a device or emulator
+nxlc test
+nxlc build --target android   # an APK for a device or emulator
 ```
 
 ## Status
@@ -46,7 +46,7 @@ status of every area.
 | Concurrency   | `spawn`/`await`, channels and actor mailboxes (VM only)       |
 | Package mgr   | Local path dependencies, local registry, SHA-256 lockfile     |
 | REPL          | Persistent session with replay from a transcript file         |
-| Dev server    | `nexora dev` serves a project and live-reloads on change      |
+| Dev server    | `nxlc dev` serves a project and live-reloads on change        |
 | Projects      | `new console`, `new web` and `new mobile` scaffold working trees |
 | Editor        | VS Code extension with NXL highlighting, icon and language server |
 | Releases      | Windows x64 locally; Linux/macOS built and self-tested in CI  |
@@ -69,15 +69,17 @@ on-device launch still needs a working device or emulator.
 
 Download the archive for your platform and run its installer:
 
-- **Windows** (`install.ps1` or `install.bat`) — installs for the current user
-  and adds `nxlc` to your user PATH.
-- **Linux / macOS** (`install.sh`) — installs to `~/.nexora/bin` and updates
+- **Windows** (`install.ps1` or `install.bat`) installs `nxlc` for the current user
+  and adds it to your user PATH.
+- **Linux / macOS** (`install.sh`) installs `nxlc` to `~/.nexora/bin` and updates
   `~/.nexora/env`.
 
-Both installers verify the SHA-256 checksum before copying anything and refuse
-to run on the wrong platform. See [docs/02-installation.md](docs/02-installation.md)
-and [docs/platform-support.md](docs/platform-support.md) for exactly which
-platforms are built and tested.
+Installers verify the SHA-256 checksum before copying anything and refuse to run
+on the wrong platform. The installed command name is `nxlc` (repo installers install
+`nxlc` only; `nexora` works only if you create that alias/copy yourself). See
+[docs/02-installation.md](docs/02-installation.md) and
+[docs/platform-support.md](docs/platform-support.md) for exactly which platforms are
+built and tested.
 
 ## Build from source
 
@@ -128,11 +130,12 @@ verify the artifact they are about to publish, and produce the archive.
 
 ## Contributing
 
-Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and
-[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Every change should keep the test
-suite green (`cargo test --workspace`, 1025 passing tests; the two Python
-bridge tests additionally require Python on `PATH`) and `cargo clippy
---all-targets -- -D warnings` clean; the release pipeline enforces both.
+Contributions are welcome â€” see [CONTRIBUTING.md](CONTRIBUTING.md) and
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Every change should keep the required checks green: cargo fmt --all -- --check,
+cargo clippy --all-targets -- -D warnings, cargo test --workspace --no-fail-fast,
+and cargo build --release (see .github/workflows/ci.yml; local single-machine
+mirror: scripts/ci.ps1). Report evidence with exact command/exit and do not
+present dirty-worktree results as committed-HEAD evidence.
 
 Changing `favicon.ico` means regenerating the brand assets:
 

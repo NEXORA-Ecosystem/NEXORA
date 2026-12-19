@@ -3,8 +3,9 @@
 ## Install
 
 Download the release package for your platform and run its installer — see
-[`02-installation.md`](02-installation.md). After installing you have `nxlc`
-(the compiler) and can use the shorter `nexora` spelling for project work.
+[`02-installation.md`](02-installation.md). After installing you have `nxlc`.
+The CLI also accepts `nexora` if you create that alias/copy yourself, but the
+installers in this repository install `nxlc` only.
 
 ## Build from source
 

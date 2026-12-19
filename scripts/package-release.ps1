@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Builds and packages the NEXORA Windows x64 release.
 
@@ -10,8 +10,9 @@
     fail, nothing is packaged and the script exits non-zero.
 
 .PARAMETER SkipTests
-    Skip the test-suite gate (for local iteration only; the release notes
-    must still state that tests were not run).
+    Skip the test-suite gate for local iteration only. Do not use for a
+    release candidate or published artifact; release evidence must state that
+    tests were not run and the artifact is not release-grade.
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-release.ps1

@@ -14,7 +14,7 @@
 
 set -euo pipefail
 
-PACKAGE_VERSION="0.1.0"
+PACKAGE_VERSION="0.1.1"
 EXE_NAME="nxlc"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -196,8 +196,9 @@ cat <<EOF
 
 NEXORA $PACKAGE_VERSION installed for the current user.
   compiler : $PREFIX/$EXE_NAME
-  project  : nxl new my-app && cd my-app && nxl run
+  project  : nxlc new console my-app && cd my-app && nxlc run
 
 Open a NEW terminal (or run: source ~/.nexora/env) so the PATH change applies.
 Uninstall: $0 --uninstall
 EOF
+

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Installs the NEXORA/NXL compiler (nxlc) for the current user.
 
@@ -38,7 +38,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:ExeName = 'nxlc.exe'
-$script:PackageVersion = '0.1.0'
+$script:PackageVersion = '0.1.1'
 
 function Write-Step { param([string]$Message) Write-Host "==> $Message" }
 function Write-Ok { param([string]$Message) Write-Host "    ok  $Message" }
@@ -195,7 +195,8 @@ Write-Host $doctorOutput
 Write-Host ''
 Write-Host "NEXORA $($script:PackageVersion) installed for the current user."
 Write-Host "  compiler : $installedExe"
-Write-Host "  project  : nxl new my-app && cd my-app && nxl run"
+Write-Host "  project  : nxlc new console my-app && cd my-app && nxlc run"
 Write-Host 'Open a NEW terminal (or restart your shell) so the PATH change is picked up.'
 Write-Host 'Uninstall: powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Uninstall'
 exit 0
+

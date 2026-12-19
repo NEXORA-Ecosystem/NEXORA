@@ -1,33 +1,25 @@
-# PRODUCTION READINESS MATRIX
+﻿# Production Readiness Matrix (dist snapshot, historical / reconciled)
 
-Phase P29 gate: no component is marked production-ready without all five columns green.
+**Status:** Historical dist snapshot reconciled for traceability (2026-12-19, P4R.8).  
+**Not a current production-readiness declaration.**
 
-| Component        | Implemented | Tested | Secure | Documented | Production |
-| ---------------- | :---: | :---: | :---: | :---: | :---: |
-| Lexer            | yes   | yes   | n/a   | yes   | NO — fuzz-covered only (P23); Tier evidence on Windows only |
-| Parser           | partial (syntax, not semantics) | yes (frontend) | n/a | partial | NO |
-| Type System      | partial (primitives + control flow) | partial | n/a | partial | NO |
-| Compiler         | partial (lexer→NIR; no native exec) | yes | n/a | partial | NO |
-| NIR              | partial (CFG + verify subset) | yes | n/a | partial | NO |
-| Runtime          | partial | yes | n/a | partial | NO |
-| VM               | yes (bytecode, DebugSpan traces) | yes | fuzz smoke | yes | NO — no native execution path |
-| Standard Library | partial (math, JSON, collections, params) | partial | n/a | partial | NO |
-| CLI              | mostly implemented | yes | sanitized argv parsing | yes | NEAR — stubs: repl/docs(doc index now)/doctor partial |
-| NXP              | yes (cache, lock, resolution, audit, workspace) | yes | local advisory only | yes | NO — no live registry |
-| NDB              | partial (SQLite verified; Postgres/MySQL/MariaDB code present but unverified here) | partial (SQLite evidence) | parameterised | partial | NO - only SQLite verified in this workspace; non-SQLite drivers not production-certified |
-| NUF              | yes (axum) | yes | argon2id auth, CSRF, OpenAPI 3.0 | yes | YES |
-| NUI              | partial (HTML adapter only) | yes | escape via security::encode_html | yes | NO |
-| NLS              | yes (core + workspace) | yes | full semantic renames/code-actions planned | yes | YES |
-| NIDE             | partial (model delegates to compiler) | yes | n/a | yes | NO |
-| FFI              | yes for python/node/php JSON-RPC; others blocked/deferred | yes | subprocess boundary | yes | NO |
-| Security         | partial | yes | no live CVE, no DAST | yes | NO |
-| Documentation    | most guides | CI-enforced existence | n/a | yes | NO — no migration guide/API ref |
+This file is a packaged/dist snapshot and previously contained stale P29-era claims (including "NDB YES", "NUF YES", and "clippy clean") that conflict with current repository evidence.
 
-Subsystems found in repo phase walk:
+## Authoritative current sources
 
-- Builds: `cargo build --release` produced nxlc dev-bin; `scripts/ci.ps1` green.
-- Tests: 378 pass including compiler 270 + frontend 13 + subsystem suites.
-- Security: clippy clean, argv-only spawning, no embedded secrets detected.
-- Blockers to 1.0 RC1: native backend (P07), full type system (P05), complete NIR (P06), real runtime (P08), VM closure support, NXP registry, NXL-authored routes, NUI desktop/WASM adapters, live CVE scanning, DAST, installer packaging.
+- `../PRODUCTION_READINESS.md` (repository root; includes P4R traceability updates)
+- `../specifications/language-conformance.md` (language conformance; P4R.5 reconciled)
+- `../PROGRAMME_B_PHASE_4_AUDIT_REPORT.md`
+- `../PROGRAMME_B_PHASE_4R_*` reports and verification logs
 
-Verdict: repository is NOT READY for NXL 1.0 Release Candidate 1. Declare phase P29 in progress; no RC tag to be cut until the blocker list above shrinks.
+## Current evidence boundary (must not be overstated)
+
+- Dirty-worktree P4R.4/P4R.5/P4R.7 verification evidence includes exact Clippy gate pass and full workspace pass (53 blocks, 1329 passed, 0 failed) on this uncommitted worktree.
+- This is **not** committed-HEAD CI-green evidence until committed and re-verified on that revision.
+- Phase 3 acceptance remains recorded but **unsigned** (`PROGRAMME_B_PHASE_3_FORMAL_ACCEPTANCE_CHECKLIST.md`: owner name/signature/date blank).
+- Phase 2 security risks remain open/narrowed per P4R.1/P4R.2 evidence; no framework-wide closure claim.
+- NDB is **SQLite-verified only** in this workspace; non-SQLite drivers are code-present but unverified/uncertified.
+
+## Historical snapshot note
+
+The previous P29 matrix content is superseded for decision-making by the root readiness/conformance/Phase 4R evidence. Retain this file only as a reconciled dist snapshot pointer, not as a readiness certification.

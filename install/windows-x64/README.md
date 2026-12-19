@@ -1,4 +1,4 @@
-# NEXORA / NXL — Windows x64
+﻿# NEXORA / NXL â€” Windows x64
 
 This package contains the NXL compiler for Windows 10/11 x64.
 
@@ -35,7 +35,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -DryRun
 
 ## Verify
 
-Open a **new** terminal, then:
+Open a **new** terminal, then (the installer adds `nxlc` to your user PATH):
 
 ```powershell
 nxlc --version

@@ -1,4 +1,4 @@
-# Installation
+﻿# Installation
 
 NEXORA/NXL ships as a self-contained release archive per platform. No Rust
 toolchain, Python or C compiler is needed to use it.
@@ -31,8 +31,8 @@ installed compiler to prove the installation works.
 
 ## Linux and macOS
 
-Download the archive matching your platform — `linux-x64`, `linux-arm64`,
-`macos-arm64` or `macos-x64` — and run:
+Download the archive matching your platform â€” `linux-x64`, `linux-arm64`,
+`macos-arm64` or `macos-x64` â€” and run:
 
 ```bash
 tar -xzf NEXORA-<version>-<platform>.tar.gz
@@ -55,12 +55,14 @@ mistake.
 
 ## Verify the installation
 
+Open a new terminal first (Windows: new PowerShell/CMD window; Linux/macOS: `source ~/.nexora/env` or open a new shell).
+
 ```bash
-nexora --version        # or: nxlc --version
-nexora doctor           # or: nxlc doctor
-nexora new console hello
+nxlc --version
+nxlc doctor
+nxlc new console hello
 cd hello
-nexora run              # Hello, NXL!
+nxlc run              # Hello, NXL!
 ```
 
 `doctor` reports the compiler's version and architecture, whether Node.js is
@@ -68,10 +70,13 @@ available (and therefore whether the JavaScript backend can be used), and
 whether the current directory is a valid NXL project. Optional gaps are
 reported as warnings and do not fail the command.
 
-## `nexora` and `nxlc` are the same tool
+## `nxlc` and `nexora` command names
 
-`nxlc` is the compiler spelling; `nexora` is the project-facing spelling. Both
-accept every command. The installer puts both names on your PATH.
+`nxlc` is the compiler binary name shipped by the current installers. The CLI
+also accepts invocation as `nexora` if you create that copy/symlink yourself,
+but the release/install scripts in this repository install `nxlc` only. Use
+`nxlc` in install/CI/scripts unless you have explicitly created a `nexora`
+alias.
 
 ## Uninstall
 
@@ -118,7 +123,7 @@ modify a shell that is already running. On Unix, `source ~/.nexora/env`.
 
 **Windows SmartScreen warns about the binary.** Release binaries are not
 code-signed, so SmartScreen may warn on first run. The checksum file is the
-integrity control — verify it if you are unsure:
+integrity control â€” verify it if you are unsure:
 
 ```powershell
 Get-FileHash .\NEXORA-<version>-windows-x64.zip -Algorithm SHA256
