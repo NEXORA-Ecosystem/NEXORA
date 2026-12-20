@@ -693,8 +693,7 @@ impl Database {
             Backend::Sqlite(c) => {
                 let refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|v| v.to_sql()).collect();
                 let mut stmt = c.prepare(sql)?;
-                let names: Vec<String> =
-                    stmt.column_names().iter().map(|s| s.to_string()).collect();
+                let names: Vec<String> = stmt.column_names().map(|s| s.to_string()).collect();
                 let rows = stmt.query_map(refs.as_slice(), |r| {
                     let mut map = BTreeMap::new();
                     for (i, name) in names.iter().enumerate() {
@@ -1687,7 +1686,7 @@ impl Query {
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             self.params_.iter().map(|v| v.to_sql()).collect();
         let mut stmt = conn.prepare(&sql)?;
-        let col_names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+        let col_names: Vec<String> = stmt.column_names().map(|s| s.to_string()).collect();
         let rows = stmt.query_map(params_refs.as_slice(), |r| {
             let mut map = BTreeMap::new();
             for (i, name) in col_names.iter().enumerate() {

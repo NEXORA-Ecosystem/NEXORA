@@ -2232,6 +2232,7 @@ pub mod nuf {
 pub mod db {
     use super::{NxlValue, StdResult, StdlibError};
     use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicI64, Ordering};
     use std::sync::{Mutex, OnceLock};
 
     /// Process-wide registry of open database handles.
@@ -2239,6 +2240,9 @@ pub mod db {
     /// NXL values cannot carry a driver connection, so the registry owns
     /// the connections instead and NXL programs hold integer handles.
     static DB_HANDLES: OnceLock<Mutex<BTreeMap<i64, crate::ndb::Database>>> = OnceLock::new();
+    /// Monotonic handle source. IDs are never reused, so a close in one
+    /// in-process test/run cannot invalidate a handle allocated by another.
+    static NEXT_DB_HANDLE: AtomicI64 = AtomicI64::new(1);
 
     fn handles() -> &'static Mutex<BTreeMap<i64, crate::ndb::Database>> {
         DB_HANDLES.get_or_init(|| Mutex::new(BTreeMap::new()))
@@ -2259,8 +2263,8 @@ pub mod db {
         StdlibError::new("NXL11019", format!("unknown database handle {handle}"))
     }
 
-    fn next_handle(map: &BTreeMap<i64, crate::ndb::Database>) -> i64 {
-        map.keys().next_back().copied().unwrap_or(0) + 1
+    fn next_handle(_map: &BTreeMap<i64, crate::ndb::Database>) -> i64 {
+        NEXT_DB_HANDLE.fetch_add(1, Ordering::Relaxed)
     }
 
     fn param_values(params: &[NxlValue]) -> StdResult<Vec<crate::ndb::Value>> {

@@ -585,21 +585,47 @@ impl<'m> JsBackend<'m> {
             }
         });
 
-        if let Some((_, iterable)) = iterator {
+        let loop_sequence = if let Some((_, iterable)) = iterator {
             let sequence = self.var(iterable);
+            let loop_key = info.label.replace('-', "_");
+            let seq_name = format!("__nxl_seq_{loop_key}");
+            let idx_name = format!("__nxl_idx_{loop_key}");
+            let item_name = format!("__nxl_item_{loop_key}");
+            self.line(&format!("let {seq_name} = __nxl_iter({sequence});"));
+            self.line(&format!("let {idx_name} = 0;"));
             self.line(&format!(
-                "{}: for (const __nxl_item of __nxl_iter({sequence})) {{",
+                "{}: for (const {item_name} of {seq_name}) {{",
                 info.label
             ));
+            Some((seq_name, idx_name, item_name))
         } else {
             self.line(&format!("{}: while (true) {{", info.label));
-        }
+            None
+        };
         self.indent += 1;
 
         for instruction in &header.instructions {
             if matches!(instruction, Instruction::IteratorNext { .. }) {
                 if let Some((item, _)) = iterator {
-                    self.line(&format!("let {} = __nxl_item;", self.var(item)));
+                    let item_var = self.var(item);
+                    let (_, _, item_name) =
+                        loop_sequence.as_ref().expect("iterator loop has sequence");
+                    self.line(&format!("let {item_var} = {item_name};"));
+                    // Keep the NIR-visible iterable/index slots coherent with the
+                    // native for-of shape so nested loops that reference the outer
+                    // iterator do not observe stale or aliased state.
+                    if let Instruction::IteratorNext {
+                        iterable, index, ..
+                    } = instruction
+                    {
+                        let iter_slot = self.var(*iterable);
+                        let index_slot = self.var(*index);
+                        let (seq, idx_name, _) =
+                            loop_sequence.as_ref().expect("iterator loop has sequence");
+                        self.line(&format!("let {iter_slot} = {seq};"));
+                        self.line(&format!("{index_slot} = {idx_name};"));
+                        self.line(&format!("{idx_name} = {idx_name} + 1;"));
+                    }
                 }
                 continue;
             }
