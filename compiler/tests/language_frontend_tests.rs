@@ -1383,14 +1383,36 @@ fn js_backend_emits_native_while_loop() {
 fn js_backend_emits_native_for_of_loop() {
     let source = SourceFile::new("forof_emit.nxl", "for v in [1, 2, 3] { print(v); }");
     let artifact = nxl_compiler::backend::compile_js(&source).expect("for should emit");
+    let src = &artifact.source;
+    let item_marker = "for (const __nxl_item_";
+    let item_pos = src
+        .find(item_marker)
+        .expect("for-in should become a JS for-of with a per-loop item binding");
+    let after_item = &src[item_pos + "for (const ".len()..];
+    let item_ident = after_item
+        .split_whitespace()
+        .next()
+        .expect("for-of item identifier");
     assert!(
-        artifact
-            .source
-            .contains("for (const __nxl_item of __nxl_iter"),
-        "for-in should become a JS for-of"
+        item_ident.starts_with("__nxl_item_"),
+        "for-in should bind a per-loop item identifier"
+    );
+    let suffix = &item_ident["__nxl_item_".len()..];
+    assert!(
+        !suffix.is_empty(),
+        "per-loop item binding must have a suffix"
+    );
+    let seq_ident = format!("__nxl_seq_{suffix}");
+    assert!(
+        src.contains(&format!("let {seq_ident} = __nxl_iter(")),
+        "iterator expression should use the matching per-loop sequence binding"
     );
     assert!(
-        !artifact.source.contains("need `nxl run`"),
+        src.contains(&format!("for (const {item_ident} of {seq_ident}) {{")),
+        "for-in should become a native JS for-of over the matching per-loop iterator"
+    );
+    assert!(
+        !src.contains("need `nxl run`"),
         "for-in no longer needs the VM"
     );
 }

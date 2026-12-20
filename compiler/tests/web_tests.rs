@@ -2,7 +2,7 @@
 //! parameters, layout wrapping, form validation and the 404 page.
 
 use nxl_compiler::web::{Site, SiteContext};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -175,13 +175,41 @@ fn response(dir: &Path, method: &str, target: &str, body: Option<&str>) -> (Stri
         payload.len()
     );
     stream.write_all(head.as_bytes()).unwrap();
-    stream.write_all(payload.as_bytes()).unwrap();
-    let mut raw = String::new();
-    stream.read_to_string(&mut raw).unwrap();
+    match stream.write_all(payload.as_bytes()) {
+        Ok(()) => {}
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::BrokenPipe
+            ) => {}
+        Err(err) => panic!("write request body: {err}"),
+    }
+    let mut bytes = Vec::new();
+    loop {
+        let mut chunk = [0u8; 1024];
+        match std::io::Read::read(&mut stream, &mut chunk) {
+            Ok(0) => break,
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::BrokenPipe
+                ) =>
+            {
+                break;
+            }
+            Err(err) => panic!("read response: {err}"),
+        }
+    }
 
     task.abort();
     runtime.shutdown_timeout(Duration::from_millis(100));
 
+    let raw = String::from_utf8_lossy(&bytes).into_owned();
     let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((raw.as_str(), ""));
     (head.to_owned(), body.to_owned())
 }
