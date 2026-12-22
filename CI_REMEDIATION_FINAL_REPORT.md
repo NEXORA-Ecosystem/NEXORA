@@ -1,9 +1,9 @@
 # CI Remediation Final Report
 
 ## Final disposition
-**PARTIALLY COMPLETE ? OUTSTANDING VERIFICATION OR REMEDIATION BLOCKERS REMAIN.**
+**PARTIALLY COMPLETE ? macOS INTERMITTENT CI FAILURE UNRESOLVED; LOG ACCESS BLOCKED.**
 
-Local Windows gates are green (including full workspace), and the reproduced Windows web-test race was fixed with a minimal test-harness change. However CR.5 cannot be closed: the actual GitHub Actions test-failure causes for run 50591012680 are inaccessible (HTTP 403 job logs; no `gh` auth available), and no new CI run has been executed on the post-fix source (would require owner authorisation to commit/push). The prior CI run predates the CR.4/CR.5 test fixes and cannot validate them.
+CR.6 established materially stronger cross-platform evidence than CR.5: CI run `50663704876` on `e1b8648` (the commit containing the CR.4/CR.5 test changes and these reports) passed **all seven jobs**, including the Ubuntu, Windows, and macOS test legs. The current HEAD (`bfa391a`) has an identical compiler tree, yet its run `50665116787` failed only `test (macos-latest)` with exit code 101 ? i.e. an intermittent macOS failure, not a content regression between those commits. The specific failing test is still unknown because job logs require authentication (HTTP 403 `Must have admin rights to Repository`; no `gh` CLI or token in this environment). Fresh local Windows verification in CR.6 is fully green: `fmt` 0, `clippy` 0, `audit --no-fetch` 0, release build 0, and full workspace EXIT 0 with 53 targets, `1329 passed; 0 failed; 0 ignored`. No Git operations were performed in CR.6.
 
 ## Baseline integrity
 - Branch: `main`
@@ -51,13 +51,30 @@ No dependency, workflow, API, DB, VM/Node, language-semantic, or production code
 | `cargo +stable-x86_64-pc-windows-msvc test --test nls_tests -- --nocapture` | Windows local | 0 | 20 passed; 0 failed | `cr5_nls.log` |
 | `cargo +stable-x86_64-pc-windows-msvc test --workspace --no-fail-fast` | Windows local | 0 | 1329 passed; 0 failed; 0 ignored (53 targets) | `cr5_workspace.log` |
 
+### CR.6 fresh reruns (HEAD `bfa391a`, Windows x86_64 MSVC)
+
+| Command | Platform | Exit | Passed/Failed | Evidence |
+|---|---|---:|---|---|
+| `cargo +stable-x86_64-pc-windows-msvc fmt --all -- --check` | Windows local | 0 | pass | `cr6_fmt2.log` |
+| `cargo +stable-x86_64-pc-windows-msvc clippy --all-targets -- -D warnings` | Windows local | 0 | pass | `cr6_clippy2.log` |
+| `cargo +stable-x86_64-pc-windows-msvc audit --no-fetch` | Windows local | 0 | 230 deps, no vulns | `cr6_audit2.log` |
+| `cargo +stable-x86_64-pc-windows-msvc build --release` | Windows local | 0 | pass (7m 32s) | `cr6_release2.log` |
+| `cargo +stable-x86_64-pc-windows-msvc test --workspace --no-fail-fast` | Windows local | 0 | 1329 passed; 0 failed; 0 ignored (53 targets) | `cr6_workspace2.log` |
+
+- One earlier CR.6 audit attempt without `--no-fetch` failed only on a crates.io registry fetch timeout; the cached-advisory rerun passed with no advisory.
+- Ubuntu/macOS could not be executed locally (no WSL distro, no Docker, Windows host).
+
 ## CI
 
 | Run ID | Commit SHA | Created | Ubuntu test | macOS test | Windows test | Notes |
 |---|---|---|---|---|---|---|
 | 50591012680 | `14bab338a010fad926d26e3724db26440e9c5a80` | 2026-12-20T06:25:32Z | FAILURE | FAILURE | FAILURE | All non-test jobs SUCCESS. All 3 test jobs failed at `cargo test --workspace --no-fail-fast`. Job logs inaccessible (HTTP 403). Run predates CR.4/CR.5 test fixes; cannot validate fixes. |
+| 50663704876 | `e1b8648742450ca3631ed7f2c8f676b19c17ff94` | 2026-12-20T18:32:28Z | SUCCESS | SUCCESS | SUCCESS | Entire run SUCCESS (all 7 jobs), on the commit containing the CR.4/CR.5 test changes and reports. |
+| 50665116787 | `bfa391a03d1702c83b6eaf560f7b24b6f3446c63` | 2026-12-20T18:45:44Z | SUCCESS | FAILURE | SUCCESS | Current HEAD. Only macOS test leg failed (job `156336411359`, exit code 101). Compiler tree identical to the green `e1b8648` run, so this is intermittent; specific failing test unknown (logs HTTP 403). |
 
-**No new CI run executed** (no commit/push performed; owner authorisation required).
+**CI-history interpretation (CR.6):** the all-platform green run on `e1b8648` shows the CR.4/CR.5 test fixes passed CI on Ubuntu, Windows, and macOS. The macOS-only failure on the later `bfa391a` run involves an identical compiler tree, so it is an intermittent macOS failure that remains unresolved pending authenticated logs.
+
+**No new CI run was executed by the assistant** (no commit/push performed; owner authorisation required). The runs above were pushed by the repository owner.
 
 ## Acceptance criteria
 
@@ -73,9 +90,9 @@ No dependency, workflow, API, DB, VM/Node, language-semantic, or production code
 | Dependency audit passes | PASS (local; CI job pass) |
 | Release build passes | PASS (local) |
 | Full workspace tests pass | PASS (local Windows) |
-| Ubuntu test job passes | NOT VERIFIED (CI log inaccessible; no new run) |
-| macOS test job passes | NOT VERIFIED (CI log inaccessible; no new run) |
-| Windows test job passes | NOT VERIFIED (CI log inaccessible; no new run) |
+| Ubuntu test job passes | PASS on run `50663704876` (`e1b8648`); also SUCCESS on current HEAD run `50665116787` |
+| macOS test job passes | PASS on run `50663704876` (`e1b8648`); INTERMITTENT FAILURE on current HEAD run `50665116787` (identical compiler tree; logs 403) |
+| Windows test job passes | PASS on run `50663704876` (`e1b8648`); also SUCCESS on current HEAD run `50665116787` |
 | All 6 reports accurate | PASS |
 | No unauthorised Git operations | PASS |
 
@@ -88,8 +105,34 @@ No dependency, workflow, API, DB, VM/Node, language-semantic, or production code
 - `CI_REMEDIATION_FINAL_REPORT.md`
 
 ## Limitations / required next actions
-- Obtain authenticated GitHub Actions logs for run 50591012680 jobs 156104743823/156104743835/156104743852 (or provide `gh` auth) to identify real per-platform failures.
-- With owner authorisation, publish the exact fixed source as a commit and run CI; record the new run ID/SHA/results.
-- If CI still fails, diagnose from logs and propose minimal evidence-based fixes.
+- Obtain authenticated GitHub Actions logs for the macOS failure in run `50665116787` (job `156336411359`) and for run `50591012680` jobs `156104743823`/`156104743835`/`156104743852`. Owner commands: `gh auth login --scopes repo,actions:read`, then `gh run view 50665116787 --repo NEXORA-Ecosystem/NEXORA --log --job 156336411359`.
+- Re-run the macOS test leg (or CI) after logs are available; if it reproduces, diagnose from logs and propose a minimal evidence-based fix.
+- Ubuntu/macOS local execution still requires an actual Linux/macOS environment; CI remains the only cross-platform evidence.
+
+## Publication recommendation (CR.6/CR.7)
+- At CR.6 start, no uncommitted work remained: the CR.4/CR.5 test changes and all six reports had been committed and pushed by the owner in `e1b8648`; `bfa391a` only deleted three root prompt text files. HEAD is level with `origin/main`.
+- The six reports were then updated in place (CR.6 evidence, CR.7 notes) and are now uncommitted working-tree modifications; `CR7_MACOS_CI_ROOT_CAUSE_REPORT.md` is a new untracked report.
+- Recommendation: do **not** publish further changes until the intermittent macOS failure is diagnosed from authenticated logs. No staging, commit, or push is proposed or authorised.
+
+## CR.7 status (macOS root-cause investigation)
+- Authenticated log access remains unavailable (`gh` not installed; no GitHub token; job-log API HTTP 403). The failing test target/name and root cause are **BLOCKED**.
+- Non-log comparison (VERIFIED): `compiler` tree, `.github/workflows/ci.yml` blob and `compiler/Cargo.lock` blob are identical between the green run `50663704876` (`e1b8648`) and the red run `50665116787` (`bfa391a`); macOS runner instances differed (`1000000038` vs `1000000041`); no artifacts exist for either run.
+- Classification: UNKNOWN / INSUFFICIENT EVIDENCE. No speculative remediation performed. See `CR7_MACOS_CI_ROOT_CAUSE_REPORT.md`.
+- CR.7 disposition: **PARTIALLY COMPLETE - ROOT CAUSE UNRESOLVED / AUTHENTICATED CI EVIDENCE BLOCKED.**
+
+## CR.8 status (authenticated log retrieval and recurrence verification)
+- GitHub CLI still not installed; no GitHub token in environment; job-log API still HTTP 403 `Must have admin rights to Repository.` (VERIFIED). No log content obtained; exact failing test remains BLOCKED.
+- Recurrence: the public API shows exactly one run on `bfa391a` (`50665116787`, attempt 1, no rerun). A rerun is an owner write action and was not triggered; recurrence rate remains unknown.
+- No source, test, workflow, dependency, or CI configuration change was made. Root-cause classification remains UNKNOWN / INSUFFICIENT EVIDENCE.
+- CR.8 disposition: **PARTIALLY COMPLETE - AUTHENTICATED LOG ACCESS BLOCKED** (`CR8_MACOS_CI_LOG_AND_RECURRENCE_REPORT.md`).
+
+## CR.9 status (multi-file VM/JS parity)
+- Authenticated macOS failure details (owner-supplied): `project_tests::multi_file_runs_identically_on_both_runtimes` at `language_frontend_tests.rs:1195:9`, VM `["42"]` vs Node `["8"]`, `129 passed; 1 failed`.
+- Root cause (INFERRED, strong): temporary JS file names in `compiler/src/runtime.rs` used only `subsec_nanos`, so parallel tests could overwrite each other's program. Experiment: 3,002 duplicate timestamps in 160,000 concurrent calls (VERIFIED non-uniqueness). `return_from_inside_loop_matches_vm` in the same binary prints exactly `8` (VERIFIED).
+- Correction (minimal): `temp_js_path()` now uses process id + atomic counter. No assertions weakened, no retries, no tests skipped.
+- New regression tests: `temporary_js_paths_are_unique_across_threads`, `parallel_js_runs_keep_their_own_output`, `multiple_modules_run_identically_on_both_runtimes`.
+- Local Windows validation (all exit 0): fmt, clippy, focused tests, frontend target `132 passed; 0 failed`, full workspace `53 targets; 1332 passed; 0 failed`, release build.
+- macOS ARM64 validation: BLOCKED (no macOS environment, no CI run). Ubuntu: BLOCKED.
+- CR.9 disposition: **PARTIALLY COMPLETE - LOCAL REMEDIATION VERIFIED / macOS VALIDATION PENDING** (`CR9_MULTI_FILE_RUNTIME_PARITY_REMEDIATION_REPORT.md`).
 
 **No production-readiness, release-readiness, or Programme B closure claim is made.**

@@ -17,10 +17,16 @@
 - CR.5 serialized: same command EXIT 0, `16 passed; 0 failed; finished 0.42s` (`cr5_p15_serial.log`).
 - CR.5 full workspace included P15 target: `16 passed; 0 failed` (`cr5_workspace.log`).
 
+## CR.6 CI evidence
+- Run `50663704876` (HEAD `e1b8648`, includes CR.4/CR.5 test changes): `test (ubuntu-latest)`, `test (windows-latest)`, and `test (macos-latest)` all SUCCESS (job-level; logs not retrievable without authentication). Because the CI step is `cargo test --workspace --no-fail-fast`, the Ubuntu P15 target passed in that run; the original `unknown database handle`/close symptom did not recur there.
+- Run `50665116787` (HEAD `bfa391a`, compiler tree identical to `e1b8648`): only `test (macos-latest)` failed; Ubuntu and Windows test jobs SUCCESS.
+- Run `50591012680` (HEAD `14bab338`): all three test jobs FAILURE, logs inaccessible (HTTP 403).
+- Local fresh CR.6 workspace run: see `CR4_INTEGRATED_VERIFICATION_REPORT.md` (`cr6_workspace2.log`).
+
 ## Limits
 - Original Ubuntu symptom not reproducible locally on Windows; local evidence is Windows-only.
 - No dedicated concurrent stress test added. Handle lifecycle not exhaustively proven beyond executed tests.
-- CI test jobs for HEAD `14bab338` failed (all OS) but job logs inaccessible (403); cannot confirm Ubuntu P15 symptom is the CI cause.
+- Authenticated job logs unavailable in CR.6 (`gh` absent, no token, API 403), so the one failed macOS job in run `50665116787` cannot be attributed to a specific test.
 
 ## Status
-- CR.2 local verification PASS (focused + serialized). Cross-platform CI test status unresolved (logs inaccessible).
+- CR.2 local verification PASS (focused + serialized). Cross-platform CI evidence now shows an all-platform green run on `e1b8648` and a macOS-only failure on the later `bfa391a` run with identical compiler tree; macOS failure is intermittent and not attributed to CR.2 without logs.

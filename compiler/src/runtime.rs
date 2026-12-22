@@ -126,13 +126,7 @@ impl Runtime {
         source: &SourceFile,
     ) -> crate::diagnostic::DiagnosticResult<ExecutionResult> {
         // Write JS to a temp file so Node.js can execute it.
-        let tmp_path = std::env::temp_dir().join(format!(
-            "nxl_runtime_{}.js",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .subsec_nanos()
-        ));
+        let tmp_path = temp_js_path();
 
         std::fs::write(&tmp_path, js_source).map_err(|e| {
             Diagnostic::error(
@@ -214,6 +208,20 @@ impl Default for Runtime {
     }
 }
 
+// ── Temporary JS file naming ──────────────────────────────────────────────────
+
+/// Unique name for one temporary JS file.
+///
+/// The process id separates concurrent processes and the counter separates
+/// threads inside one process. A timestamp alone is not unique: two tests
+/// running in parallel can read the same `subsec_nanos` value, after which one
+/// overwrites the other's program and Node executes the wrong source.
+fn temp_js_path() -> std::path::PathBuf {
+    static TEMP_JS_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let id = TEMP_JS_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("nxl_runtime_{}_{id}.js", std::process::id()))
+}
+
 // ── Timeout helper ────────────────────────────────────────────────────────────
 
 /// Wait for a child process, enforcing a wall-clock timeout.
@@ -258,4 +266,24 @@ pub fn run_module(
     module: &crate::nir::Module,
 ) -> crate::diagnostic::DiagnosticResult<ExecutionResult> {
     Runtime::new().run_module(module)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::temp_js_path;
+    use std::collections::HashSet;
+
+    #[test]
+    fn temporary_js_paths_are_unique_across_threads() {
+        let handles: Vec<_> = (0..16)
+            .map(|_| std::thread::spawn(|| (0..1_000).map(|_| temp_js_path()).collect::<Vec<_>>()))
+            .collect();
+        let mut seen = HashSet::new();
+        for handle in handles {
+            for path in handle.join().unwrap() {
+                assert!(seen.insert(path), "duplicate temporary JS path");
+            }
+        }
+        assert_eq!(seen.len(), 16_000);
+    }
 }

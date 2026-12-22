@@ -24,5 +24,10 @@
 - CR.5 frontend: EXIT 0, `130 passed; 0 failed` (`cr5_frontend.log`).
 - CR.5 workspace: `language_frontend_tests` target `130 passed; 0 failed` (`cr5_workspace.log`).
 
+## CR.6 CI evidence
+- Run `50663704876` (HEAD `e1b8648`, includes the CR.4 test update): all three `test` matrix jobs SUCCESS, so `language_frontend_tests` (including `nested_for_in_loops_match_vm`) passed on Ubuntu, Windows, and macOS at job level.
+- Run `50665116787` (HEAD `bfa391a`): Ubuntu and Windows test jobs SUCCESS; only macOS failed. The `compiler` tree blob is identical at `e1b8648` and `bfa391a`, so this macOS-only failure is intermittent rather than a change in compiler/test content; the specific test is unknown because logs are inaccessible (HTTP 403).
+- Run `50591012680` (HEAD `14bab338`, pre-CR.4-test-edit): all three test jobs failed; logs inaccessible.
+
 ## Status
-- Nested VM/Node parity PASS locally. Frontend target PASS locally with approved expectation update. CI all-platform test jobs still failed on remote run `50591012680` (pre-CR.4-test-edit commit) but logs inaccessible (403); cannot claim CI cross-platform resolution.
+- Nested VM/Node parity PASS locally. Frontend target PASS locally with approved expectation update. CI run `50663704876` on `e1b8648` passed the full test matrix on all three platforms; the later macOS-only failure on `bfa391a` is unresolved/intermittent and cannot be diagnosed without authenticated logs.

@@ -30,6 +30,13 @@
 
 ## CI
 - GitHub Actions run `50591012680` (HEAD `14bab338...`): `dependency-audit` job = SUCCESS.
+- Run `50663704876` (HEAD `e1b8648`, contains CR.4/CR.5 changes): `dependency-audit` job SUCCESS; entire run SUCCESS.
+- Run `50665116787` (HEAD `bfa391a`): `dependency-audit` job SUCCESS.
+
+## CR.6 verification
+- Fresh local rerun: `cargo +stable-x86_64-pc-windows-msvc audit --no-fetch` EXIT 0 (`cr6_audit2.log`): 1673 advisories loaded from cached `advisory-db`, 230 crate dependencies scanned, no vulnerability/error lines.
+- Earlier CR.6 attempt without `--no-fetch` failed only on a registry network fetch timeout (`cr6_audit.log`), not on any advisory.
+- `compiler/Cargo.lock` unchanged between `14bab338` and HEAD; no dependency edits in CR.6.
 
 ## Status
-- CR.1 dependency audit PASS (local reruns + CI dependency-audit job). No advisories suppressed.
+- CR.1 dependency audit PASS (local reruns + CI dependency-audit jobs). No advisories suppressed.

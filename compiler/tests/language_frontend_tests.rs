@@ -1198,6 +1198,35 @@ mod project_tests {
     }
 
     #[test]
+    fn multiple_modules_run_identically_on_both_runtimes() {
+        if !nxl_compiler::runtime::Runtime::node_available() {
+            return;
+        }
+        let dir = write_project(&[
+            (
+                "src/app/math.nxl",
+                "fn add(a: Int, b: Int) -> Int { return a + b; }",
+            ),
+            (
+                "src/app/shout.nxl",
+                "fn loud(n: Int) -> String { if n > 40 { return \"big\"; } return \"small\"; }",
+            ),
+            (
+                "src/main.nxl",
+                "import app.math;\nimport app.shout;\nprint(math.add(40, 2));\nprint(shout.loud(math.add(40, 2)));",
+            ),
+        ]);
+        let entry = dir.join("src/main.nxl");
+        let module = nxl_compiler::project::compile_project(&entry).unwrap();
+        let vm_result = nxl_compiler::vm::execute(&module).expect("VM should run");
+        let node_result = nxl_compiler::runtime::run_module(&module).expect("Node should run");
+        let node_lines: Vec<&str> = node_result.stdout.lines().collect();
+        assert_eq!(vm_result.output, node_lines);
+        assert_eq!(vm_result.output, vec!["42", "big"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn from_imported_variant_reads_as_value() {
         let dir = write_project(&[
             ("src/app/words.nxl", "enum Word { Hi, Bye }"),
@@ -1212,6 +1241,35 @@ mod project_tests {
 }
 
 // ── Phase 5: concurrency ──────────────────────────────────────────────────────
+
+/// Parallel Node executions must each observe their own program. A shared
+/// temporary file would let one thread read another thread's output.
+#[test]
+fn parallel_js_runs_keep_their_own_output() {
+    if !nxl_compiler::runtime::Runtime::node_available() {
+        return;
+    }
+    let handles: Vec<_> = (0..8)
+        .map(|n| {
+            std::thread::spawn(move || {
+                for _ in 0..5 {
+                    let expected = (n * 10 + 1).to_string();
+                    let source =
+                        SourceFile::new(format!("parallel_{n}.nxl"), format!("print({expected});"));
+                    let result = nxl_compiler::runtime::run(&source).expect("Node should run");
+                    assert_eq!(
+                        result.stdout.trim(),
+                        expected,
+                        "thread {n} saw another program's output"
+                    );
+                }
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().unwrap();
+    }
+}
 
 #[test]
 fn spawn_call_and_await_returns_value() {

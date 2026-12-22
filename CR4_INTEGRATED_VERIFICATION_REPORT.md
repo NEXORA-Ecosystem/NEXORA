@@ -5,6 +5,18 @@
 - Initial CR.5 start state (not clean): `M compiler/tests/language_frontend_tests.rs` (approved CR.4 test-only adjustment, uncommitted) + 6 untracked CR report files. No other modified/staged files.
 - Final state: same plus `M compiler/tests/web_tests.rs` (CR.5 approved test-only harness hardening). No Git operations performed.
 
+## CR.6 repository integrity (current session)
+- Repository: `C:\xampp\htdocs\nxl` | Branch: `main` | HEAD: `bfa391a03d1702c83b6eaf560f7b24b6f3446c63` (parent `e1b8648742450ca3631ed7f2c8f676b19c17ff94`).
+- Status at CR.6 start: clean (`## main...origin/main` only; no modified/staged/untracked files). The CR.4/CR.5 test changes and the six CR reports were committed in `e1b8648`; `bfa391a` only deleted `final_prompt.txt`, `httpserver.txt`, `verdict_prompt.txt`.
+- `compiler` tree blob identical at `e1b8648` and `bfa391a` (`f6eb598d...`); `.github/workflows/ci.yml` identical (`2aed6f93...`). No Git operations performed in CR.6.
+- CR.6 evidence logs: `cr6_test_diffs.txt`, `cr6_log_access.txt`, `cr6_job_logs_*.txt`, `cr6_orig-*_job.html`, `cr6_head-macos_job.html`, `cr6_*2.log`, `cr6_local_checks_summary2.txt` (all under `C:\Users\mirro\AppData\Local\Temp\opencode`).
+
+## CR.6 CI history and log-access limitation
+- Run `50591012680` @ `14bab338` (before CR.4/CR.5 test changes): all 3 test jobs FAILURE; non-test jobs SUCCESS.
+- Run `50663704876` @ `e1b8648` (contains CR.4/CR.5 test changes and reports): **entire run SUCCESS**, including `test (ubuntu-latest)`, `test (windows-latest)`, `test (macos-latest)`.
+- Run `50665116787` @ `bfa391a` (current HEAD): only `test (macos-latest)` FAILURE (job `156336411359`, check-run annotation `Process completed with exit code 101`); all other jobs SUCCESS. Since the compiler tree is identical to the green `e1b8648` run, this is an intermittent macOS failure, not a content change; the failing test is unknown.
+- Log access: `gh` not installed; no GitHub token in environment; job-log API returns HTTP 403 `Must have admin rights to Repository.`; job pages show `Sign in to view logs`. Owner commands: `gh auth login --scopes repo,actions:read` then `gh run view 50665116787 --repo NEXORA-Ecosystem/NEXORA --log --job 156336411359` (and the same for run `50591012680`).
+
 ## Approved CR.4 frontend test adjustment (preserved)
 - File: `compiler/tests/language_frontend_tests.rs`, test `js_backend_emits_native_for_of_loop` only.
 - Purpose preserved: verifies JS backend emits a native `for...of` loop.
@@ -106,6 +118,20 @@
 | nls tests | `cargo +stable-x86_64-pc-windows-msvc test --test nls_tests -- --nocapture` | 0 | `20 passed; 0 failed` | `cr5_nls.log` |
 | full workspace | `cargo +stable-x86_64-pc-windows-msvc test --workspace --no-fail-fast` | 0 | 53 test targets, `1329 passed; 0 failed; 0 ignored` (aggregate) | `cr5_workspace.log` |
 
+## CR.6 local verification (Windows x86_64 MSVC, compiler dir)
+
+| Gate | Command | Exit | Result | Log |
+|---|---|---:|---|---|
+| fmt check | `cargo +stable-x86_64-pc-windows-msvc fmt --all -- --check` | 0 | pass (empty diff) | `cr6_fmt2.log` |
+| clippy | `cargo +stable-x86_64-pc-windows-msvc clippy --all-targets -- -D warnings` | 0 | pass | `cr6_clippy2.log` |
+| audit | `cargo +stable-x86_64-pc-windows-msvc audit --no-fetch` | 0 | 1673 advisories, 230 deps scanned, no vuln lines | `cr6_audit2.log` |
+| release build | `cargo +stable-x86_64-pc-windows-msvc build --release` | 0 | pass (7m 32s) | `cr6_release2.log` |
+| full workspace | `cargo +stable-x86_64-pc-windows-msvc test --workspace --no-fail-fast` | 0 | 53 targets, `1329 passed; 0 failed; 0 ignored` (aggregate) | `cr6_workspace2.log` |
+
+- Earlier audit attempt without `--no-fetch` failed on a crates.io registry fetch timeout only (`cr6_audit.log`); the cached-advisory rerun passed with no advisory.
+- Summary file: `cr6_local_checks_summary2.txt`.
+- Ubuntu/macOS local execution was not possible (no WSL distro, no Docker, Windows host); CI remains the only cross-platform evidence.
+
 ## Outstanding blockers / risks
 1. **GitHub Actions test matrix causes unknown** for run 50591012680 (logs 403). Cannot confirm fixes resolve CI failures.
 2. **No new CI run** on post-CR.4/CR.5 source (would require commit/push authorisation). Existing failing run predates fixes.
@@ -113,5 +139,9 @@
 4. **Web test harness** now tolerates benign Windows close races; underlying Axum/server behavior unchanged. Residual risk: other tests using same pattern may need same tolerance if they hit same OS race (not observed).
 5. Local verification is Windows-only; Ubuntu/macOS not executed locally.
 
-## Disposition
-**PARTIALLY COMPLETE ? OUTSTANDING VERIFICATION OR REMEDIATION BLOCKERS REMAIN.**
+## CR.6 disposition
+**PARTIALLY COMPLETE ? macOS INTERMITTENT CI FAILURE UNRESOLVED; LOG ACCESS BLOCKED.**
+
+- Resolved/verified by CR.6: repository integrity confirmed; CR.4/CR.5 test changes are committed and unchanged; run `50663704876` (`e1b8648`) passed the entire CI matrix on Ubuntu, Windows, and macOS; fresh local Windows gates all pass (`fmt` 0, `clippy` 0, `audit` 0, release build 0, full workspace EXIT 0 with 53 targets and `1329 passed; 0 failed`).
+- Remaining blocker: current HEAD run `50665116787` failed only `test (macos-latest)` on an identical compiler tree; the specific test cannot be identified because job logs require authentication (HTTP 403; no `gh`/token). This is classified as intermittent, not as a confirmed code defect or a confirmed fix.
+- No Git operations were performed in CR.6. No new CI run was executed by the assistant.
