@@ -2715,9 +2715,15 @@ impl Vm {
         let program = Arc::clone(&self.program);
         let output = Arc::clone(&self.output);
         let worker = shared.clone();
+        // The security context is thread-local, so the parent's context is
+        // captured here and installed in the child before any NXL code runs.
+        // Without this a strict NUF handler silently downgrades to CLI
+        // permissions inside spawned tasks (V-1).
+        let context = crate::stdlib::ExecContext::current();
         let started = std::thread::Builder::new()
             .name(target.clone())
             .spawn(move || {
+                let _context = crate::stdlib::ExecutionContextGuard::install(context);
                 // A Rust-level panic inside the worker becomes a catchable
                 // task failure instead of aborting the whole run; the
                 // structured reaper then reports it like any other task

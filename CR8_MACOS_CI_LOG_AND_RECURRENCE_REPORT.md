@@ -136,6 +136,7 @@ Nothing new was validated in CR.8: no code was changed, and no new test run is r
 - Authenticated log retrieval from this environment is still unavailable; the evidence above is owner-supplied, not independently fetched here.
 - Recurrence is still unmeasured (no rerun exists), and this report's access-blocked findings stand for the retrieval step.
 - Follow-up: `CR9_MULTI_FILE_RUNTIME_PARITY_REMEDIATION_REPORT.md`.
+- Recurrence update: after the owner pushed the CR.9 fix as `fe5bfd1`, CI run `51188526469` passed all 7 jobs, including the macOS test leg (job `158101269109`, VERIFIED at job level). No recurrence observed; one passing run does not quantify the flake rate.
 
 ## Disposition
 

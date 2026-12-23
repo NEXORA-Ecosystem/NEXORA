@@ -372,6 +372,27 @@ fn an_incomplete_submission_is_422_with_a_message() {
 }
 
 #[test]
+fn an_oversized_body_is_rejected_with_413() {
+    let dir = project("body_limit");
+    let oversized = "x".repeat(nxl_compiler::nuf::DEFAULT_MAX_BODY_BYTES + 1024);
+    let (status, _body) = request(&dir, "POST", "/contact", Some(&oversized));
+    assert_eq!(
+        status, 413,
+        "oversized bodies must be rejected, not buffered"
+    );
+}
+
+#[test]
+fn a_body_just_under_the_limit_reaches_the_route() {
+    let dir = project("body_allowed");
+    // ~1 MB form body, under the 2 MB default; the route must still answer.
+    let padding = "x".repeat(1024 * 1024);
+    let body = format!("name=Ada&email=ada@example.com&pad={padding}");
+    let (status, response) = request(&dir, "POST", "/contact", Some(&body));
+    assert_eq!(status, 200, "{response}");
+}
+
+#[test]
 fn a_submitted_value_is_escaped() {
     let dir = project("post_xss");
     let (status, body) = request(
@@ -536,4 +557,136 @@ fn a_layout_can_print_the_project_name_from_the_manifest() {
     assert_eq!(status, 200, "{body}");
     // The fixture manifests `name = "fixture"`, not its directory name.
     assert!(body.contains("<title>fixture</title>"), "{body}");
+}
+
+// ── NXL handler execution context (V1-P3) ────────────────────────────────────
+
+/// A project whose POST `/hook` route runs an NXL handler.
+fn handler_project(name: &str, handler_source: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("nxl_webtest_{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("handlers")).unwrap();
+    std::fs::write(
+        dir.join("nxl.toml"),
+        "[package]\nname = \"fixture\"\n\n[[route]]\nmethod = \"POST\"\npath = \"/hook\"\nhandler = \"handlers/hook.nxl\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("handlers").join("hook.nxl"), handler_source).unwrap();
+    dir
+}
+
+/// A one-shot loopback HTTP server. The receiver reports whether the server
+/// was contacted, so a test can prove that a blocked request never connected.
+fn loopback_server() -> (u16, std::sync::mpsc::Receiver<bool>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        listener.set_nonblocking(true).unwrap();
+        let start = std::time::Instant::now();
+        loop {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = tx.send(true);
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(1)))
+                        .unwrap();
+                    // Read the complete request head before answering. Closing
+                    // after a partial read leaves unread bytes in the socket
+                    // buffer and the close becomes an RST (os error 10054) on
+                    // the client instead of a clean end of response.
+                    let mut request = Vec::new();
+                    let mut chunk = [0u8; 512];
+                    loop {
+                        match stream.read(&mut chunk) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                request.extend_from_slice(&chunk[..n]);
+                                if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nlocal-hit",
+                    );
+                    let _ = stream.flush();
+                    return;
+                }
+                Err(_) if start.elapsed() < Duration::from_secs(3) => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => {
+                    let _ = tx.send(false);
+                    return;
+                }
+            }
+        }
+    });
+    (port, rx)
+}
+
+/// Handler that reaches loopback `port` directly and from a spawned task.
+/// On success it returns the HTTP body; a blocked call is caught.
+fn handler_reaching(port: u16) -> String {
+    format!(
+        "import std.http;\nimport std.nuf;\n\nfn direct() -> String {{\n    let r = std.http.get(\"http://127.0.0.1:{port}/\");\n    return r.body;\n}}\n\nfn nested() -> String {{\n    let t = spawn direct();\n    let r = await t;\n    return r;\n}}\n\nfn handler(request) {{\n    let mut text = \"\";\n    try {{\n        text = nested();\n    }} catch e {{\n        text = \"caught\";\n    }}\n    return std.nuf.response(200, text);\n}}\n"
+    )
+}
+
+#[test]
+fn handler_requests_run_under_the_strict_policy() {
+    let (port, contacted) = loopback_server();
+    let dir = handler_project("handler_strict", &handler_reaching(port));
+    let (status, body) = request(&dir, "POST", "/hook", Some(""));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body, "caught",
+        "the handler must observe the strict policy: {body}"
+    );
+    assert!(
+        !contacted.recv().unwrap(),
+        "a strict handler must never connect to the loopback server"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_same_handler_program_connects_under_the_cli_policy() {
+    let (port, contacted) = loopback_server();
+    let program = format!(
+        "{}\nlet r = handler(std.nuf.request(\"POST\", \"/hook\"));\nprint(r.body);",
+        handler_reaching(port)
+    );
+    let file = nxl_compiler::source::SourceFile::new("hook_cli.nxl", program);
+    let result = nxl_compiler::vm::run(&file).expect("the CLI program should run");
+    assert_eq!(
+        result.output,
+        vec!["local-hit"],
+        "the CLI policy allows loopback"
+    );
+    assert!(
+        contacted.recv().unwrap(),
+        "the CLI run must contact the local server"
+    );
+}
+
+#[test]
+fn concurrent_handler_requests_stay_strict() {
+    let (port_a, contacted_a) = loopback_server();
+    let (port_b, contacted_b) = loopback_server();
+    let dir_a = handler_project("handler_parallel_a", &handler_reaching(port_a));
+    let dir_b = handler_project("handler_parallel_b", &handler_reaching(port_b));
+    let a = std::thread::spawn(move || request(&dir_a, "POST", "/hook", Some("")));
+    let b = std::thread::spawn(move || request(&dir_b, "POST", "/hook", Some("")));
+    let (status_a, body_a) = a.join().unwrap();
+    let (status_b, body_b) = b.join().unwrap();
+    assert_eq!((status_a, body_a.as_str()), (200, "caught"));
+    assert_eq!((status_b, body_b.as_str()), (200, "caught"));
+    assert!(!contacted_a.recv().unwrap());
+    assert!(!contacted_b.recv().unwrap());
 }

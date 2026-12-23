@@ -235,12 +235,25 @@ pub(crate) async fn respond(
             return internal_error(&message);
         }
     };
+    // Bound concurrent handler VMs (owner-approved D4). The permit moves into
+    // the blocking task, so it is released when the VM really finishes: a
+    // timed-out response does not free capacity while work is still running,
+    // and a saturated server answers 503 instead of queueing without bound.
+    let permit = match context.handler_slots.clone().try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) => {
+            return (StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable").into_response();
+        }
+    };
+    let handler_root = context.root.clone();
     // The handler is blocking code (blocking I/O is legal inside it), so it
     // must not park a tokio worker; and every request is handed a fresh
     // VM, so no request can observe another request's stack.
     let outcome = tokio::time::timeout(
         HANDLER_TIMEOUT,
         tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let _policy = crate::stdlib::ExecutionContextGuard::for_handler(&handler_root);
             vm::execute_handler(&program, "handler", vec![request])
         }),
     )

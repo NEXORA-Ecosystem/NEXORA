@@ -1198,55 +1198,266 @@ pub mod time {
     }
 }
 
+// ── execution policy and filesystem confinement (Programme C1) ───────────────
+
+/// Where an NXL program is running, for the approved C1 security policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutionPolicy {
+    /// CLI programs: trusted developer code. Loopback and private ranges stay
+    /// reachable for local development; link-local, metadata, unspecified,
+    /// broadcast and multicast destinations are blocked.
+    Cli,
+    /// NUF request handlers: untrusted input. Loopback, private, link-local,
+    /// metadata, unspecified and multicast destinations are additionally
+    /// blocked, and filesystem access is confined to the project root.
+    Strict,
+}
+
+thread_local! {
+    static CURRENT_POLICY: std::cell::Cell<ExecutionPolicy> =
+        const { std::cell::Cell::new(ExecutionPolicy::Cli) };
+    static FS_ROOT: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The policy installed for the current thread.
+pub fn current_policy() -> ExecutionPolicy {
+    CURRENT_POLICY.with(|policy| policy.get())
+}
+
+fn current_fs_root() -> Option<std::path::PathBuf> {
+    FS_ROOT.with(|root| root.borrow().clone())
+}
+
+/// A snapshot of the execution security context: the policy plus the
+/// filesystem root it is confined to.
+///
+/// Thread-local state is per-thread, so every thread the runtime creates must
+/// receive a copy of its parent's context explicitly ([`ExecContext::current`]
+/// in the parent, [`ExecutionContextGuard::install`] in the child). Otherwise a
+/// strict NUF handler silently downgrades to CLI permissions inside spawned
+/// tasks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecContext {
+    policy: ExecutionPolicy,
+    fs_root: Option<std::path::PathBuf>,
+}
+
+impl ExecContext {
+    /// The context installed on the current thread.
+    pub fn current() -> Self {
+        Self {
+            policy: CURRENT_POLICY.with(|policy| policy.get()),
+            fs_root: FS_ROOT.with(|slot| slot.borrow().clone()),
+        }
+    }
+
+    pub fn policy(&self) -> ExecutionPolicy {
+        self.policy
+    }
+
+    pub fn fs_root(&self) -> Option<&std::path::Path> {
+        self.fs_root.as_deref()
+    }
+}
+
+/// Installs a security context for the current thread and restores the
+/// previous one on drop (including on panic). The NUF handler path and every
+/// spawned thread use this; CLI execution keeps the defaults.
+pub struct ExecutionContextGuard {
+    previous_policy: ExecutionPolicy,
+    previous_root: Option<std::path::PathBuf>,
+}
+
+impl ExecutionContextGuard {
+    /// Install an explicit context, e.g. the parent's snapshot in a new thread.
+    pub fn install(context: ExecContext) -> Self {
+        let previous_policy = CURRENT_POLICY.with(|policy| policy.replace(context.policy));
+        let previous_root = FS_ROOT.with(|slot| slot.replace(context.fs_root));
+        Self {
+            previous_policy,
+            previous_root,
+        }
+    }
+
+    /// Strict policy with filesystem confined to `root` (FS-1 rule 1).
+    pub fn for_handler(root: &std::path::Path) -> Self {
+        Self::install(ExecContext {
+            policy: ExecutionPolicy::Strict,
+            fs_root: Some(root.to_path_buf()),
+        })
+    }
+
+    /// Strict policy without changing the filesystem root (tests).
+    pub fn strict() -> Self {
+        let mut context = ExecContext::current();
+        context.policy = ExecutionPolicy::Strict;
+        Self::install(context)
+    }
+}
+
+impl Drop for ExecutionContextGuard {
+    fn drop(&mut self) {
+        CURRENT_POLICY.with(|policy| policy.set(self.previous_policy));
+        let previous = self.previous_root.take();
+        FS_ROOT.with(|slot| *slot.borrow_mut() = previous);
+    }
+}
+
+/// True when `ip` must not be contacted under `policy`.
+///
+/// IPv4-mapped IPv6 addresses are judged as the IPv4 address they carry, so
+/// `::ffff:127.0.0.1` cannot bypass a loopback block.
+pub fn blocked_destination(ip: std::net::IpAddr, policy: ExecutionPolicy) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_unspecified()
+                || v4.octets()[0] == 0
+                || (policy == ExecutionPolicy::Strict
+                    && (v4.is_loopback()
+                        || v4.is_private()
+                        || (v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1]))))
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return blocked_destination(IpAddr::V4(mapped), policy);
+            }
+            v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unicast_link_local()
+                || (policy == ExecutionPolicy::Strict && (v6.is_loopback() || v6.is_unique_local()))
+        }
+    }
+}
+
+/// Resolve a path requested by an NXL program under the approved FS-1 policy.
+///
+/// NUF handlers: absolute paths refused, relative paths confined to the
+/// project root. CLI: absolute paths unchanged, relative paths confined to
+/// the working directory. `NXL_FS_STRICT=1` opts the CLI into refusing
+/// absolute paths as well.
+pub fn resolve_fs_path(user: &str) -> Result<std::path::PathBuf, String> {
+    let path = std::path::Path::new(user);
+    match current_fs_root() {
+        Some(root) => {
+            if path.is_absolute() {
+                return Err("absolute paths are not allowed in web handlers".to_owned());
+            }
+            confined_join(&root, user)
+        }
+        None => {
+            if path.is_absolute() {
+                if strict_cli_mode() {
+                    return Err("absolute paths are disabled by NXL_FS_STRICT".to_owned());
+                }
+                return Ok(path.to_path_buf());
+            }
+            let cwd = std::env::current_dir()
+                .map_err(|e| format!("cannot determine the working directory: {e}"))?;
+            confined_join(&cwd, user)
+        }
+    }
+}
+
+/// Whether the opt-in strict CLI filesystem mode is on (FS-1 rule 4).
+pub fn strict_cli_mode() -> bool {
+    std::env::var("NXL_FS_STRICT")
+        .map(|value| value == "1")
+        .unwrap_or(false)
+}
+
+/// Join `user` under `root`, rejecting lexical and symlink escapes.
+fn confined_join(root: &std::path::Path, user: &str) -> Result<std::path::PathBuf, String> {
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve the allowed root: {e}"))?;
+    let joined = crate::security::safe_join(&root, user)
+        .ok_or_else(|| "path escapes the allowed root".to_owned())?;
+    // The deepest existing ancestor must canonicalize inside the root: this
+    // defeats symlinked directories and files, not just `..`. A symlink
+    // swapped in after this check is a documented TOCTOU residual risk.
+    let mut probe = joined.as_path();
+    while !probe.exists() {
+        match probe.parent() {
+            Some(parent) => probe = parent,
+            None => break,
+        }
+    }
+    let resolved = probe
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve path: {e}"))?;
+    if !resolved.starts_with(&root) {
+        return Err("path escapes the allowed root".to_owned());
+    }
+    Ok(joined)
+}
+
 // ── fs ────────────────────────────────────────────────────────────────────────
 
 pub mod fs {
-    use super::{StdResult, StdlibError};
-    use std::path::Path;
+    use super::{resolve_fs_path, StdResult, StdlibError};
+
+    fn policy_error(message: String) -> StdlibError {
+        StdlibError::new("NXL11013", message)
+    }
+
+    fn resolved(path: &str) -> StdResult<std::path::PathBuf> {
+        resolve_fs_path(path).map_err(policy_error)
+    }
 
     pub fn read_to_string(path: &str) -> StdResult<String> {
-        std::fs::read_to_string(path)
+        let path_buf = resolved(path)?;
+        std::fs::read_to_string(&path_buf)
             .map_err(|e| StdlibError::new("NXL11007", format!("read '{path}': {e}")))
     }
 
     pub fn write_string(path: &str, content: &str) -> StdResult<()> {
-        std::fs::write(path, content)
+        let path_buf = resolved(path)?;
+        std::fs::write(&path_buf, content)
             .map_err(|e| StdlibError::new("NXL11007", format!("write '{path}': {e}")))
     }
 
     pub fn append_string(path: &str, content: &str) -> StdResult<()> {
         use std::io::Write;
+        let path_buf = resolved(path)?;
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .create(true)
-            .open(path)
+            .open(&path_buf)
             .map_err(|e| StdlibError::new("NXL11007", format!("open '{path}': {e}")))?;
         file.write_all(content.as_bytes())
             .map_err(|e| StdlibError::new("NXL11007", format!("append '{path}': {e}")))
     }
 
     pub fn exists(path: &str) -> bool {
-        Path::new(path).exists()
+        resolved(path).map(|p| p.exists()).unwrap_or(false)
     }
     pub fn is_file(path: &str) -> bool {
-        Path::new(path).is_file()
+        resolved(path).map(|p| p.is_file()).unwrap_or(false)
     }
     pub fn is_dir(path: &str) -> bool {
-        Path::new(path).is_dir()
+        resolved(path).map(|p| p.is_dir()).unwrap_or(false)
     }
 
     pub fn create_dir(path: &str) -> StdResult<()> {
-        std::fs::create_dir_all(path)
+        let path_buf = resolved(path)?;
+        std::fs::create_dir_all(&path_buf)
             .map_err(|e| StdlibError::new("NXL11007", format!("mkdir '{path}': {e}")))
     }
 
     pub fn remove_file(path: &str) -> StdResult<()> {
-        std::fs::remove_file(path)
+        let path_buf = resolved(path)?;
+        std::fs::remove_file(&path_buf)
             .map_err(|e| StdlibError::new("NXL11007", format!("remove '{path}': {e}")))
     }
 
     pub fn list_dir(path: &str) -> StdResult<Vec<String>> {
-        std::fs::read_dir(path)
+        let path_buf = resolved(path)?;
+        std::fs::read_dir(&path_buf)
             .map_err(|e| StdlibError::new("NXL11007", format!("readdir '{path}': {e}")))?
             .map(|entry| {
                 entry
@@ -1257,7 +1468,8 @@ pub mod fs {
     }
 
     pub fn file_size(path: &str) -> StdResult<u64> {
-        std::fs::metadata(path)
+        let path_buf = resolved(path)?;
+        std::fs::metadata(&path_buf)
             .map(|m| m.len())
             .map_err(|e| StdlibError::new("NXL11007", format!("metadata '{path}': {e}")))
     }
@@ -1677,12 +1889,32 @@ pub mod http {
         timeout: Duration,
     ) -> StdResult<Response> {
         let url = parse_url(url)?;
+        let policy = super::current_policy();
+        // Strict contexts (NUF handlers) reuse the shared host-level check;
+        // every context additionally validates the resolved addresses below.
+        if policy == super::ExecutionPolicy::Strict {
+            crate::security::ssrf_check(&url.host)
+                .map_err(|reason| net_err(format!("outbound request blocked: {reason}")))?;
+        }
         let addresses = (url.host.as_str(), url.port)
             .to_socket_addrs()
             .map_err(|e| net_err(format!("cannot resolve '{}': {e}", url.host)))?
             .collect::<Vec<_>>();
         if addresses.is_empty() {
             return Err(net_err(format!("cannot resolve '{}'", url.host)));
+        }
+        // Validate at connection time and connect only to addresses that
+        // passed: the validated destination is exactly the one used, so a
+        // second resolution cannot redirect the connection (DNS rebinding).
+        let addresses = addresses
+            .into_iter()
+            .filter(|address| !super::blocked_destination(address.ip(), policy))
+            .collect::<Vec<_>>();
+        if addresses.is_empty() {
+            return Err(net_err(format!(
+                "destination '{}' is blocked by the outbound network policy",
+                url.host
+            )));
         }
         let mut last_err = None;
         let mut stream = None;
@@ -2383,9 +2615,17 @@ pub mod networking {
             return Err(net_err("timeout_ms must be at least 1".to_owned()));
         }
         let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
+        let policy = super::current_policy();
         let addresses = (host, port as u16)
             .to_socket_addrs()
-            .map_err(|e| net_err(format!("cannot resolve '{host}': {e}")))?;
+            .map_err(|e| net_err(format!("cannot resolve '{host}': {e}")))?
+            .filter(|address| !super::blocked_destination(address.ip(), policy))
+            .collect::<Vec<_>>();
+        if addresses.is_empty() {
+            return Err(net_err(format!(
+                "destination '{host}' is blocked by the outbound network policy"
+            )));
+        }
         for address in addresses {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -3353,5 +3593,371 @@ pub fn call_builtin(name: &str, args: &[NxlValue]) -> StdResult<NxlValue> {
             "NXL11010",
             format!("unknown standard-library function '{name}'"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod c1_security_tests {
+    use super::{
+        blocked_destination, current_policy, resolve_fs_path, ExecutionContextGuard,
+        ExecutionPolicy,
+    };
+    use std::net::IpAddr;
+
+    fn ip(text: &str) -> IpAddr {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn strict_policy_blocks_loopback_private_link_local_and_metadata() {
+        for address in [
+            "127.0.0.1",
+            "10.0.0.5",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "::1",
+            "fc00::1",
+            "fe80::1",
+            "0.0.0.0",
+            "::",
+        ] {
+            assert!(
+                blocked_destination(ip(address), ExecutionPolicy::Strict),
+                "{address} must be blocked in strict mode"
+            );
+        }
+        assert!(!blocked_destination(
+            ip("93.184.216.34"),
+            ExecutionPolicy::Strict
+        ));
+        assert!(!blocked_destination(
+            ip("2606:2800:220:1:248:1893:25c8:1946"),
+            ExecutionPolicy::Strict
+        ));
+    }
+
+    #[test]
+    fn cli_policy_allows_loopback_and_private_but_blocks_link_local_metadata() {
+        assert!(!blocked_destination(ip("127.0.0.1"), ExecutionPolicy::Cli));
+        assert!(!blocked_destination(
+            ip("192.168.1.10"),
+            ExecutionPolicy::Cli
+        ));
+        assert!(
+            blocked_destination(ip("169.254.169.254"), ExecutionPolicy::Cli),
+            "cloud metadata endpoint"
+        );
+        assert!(blocked_destination(ip("fe80::1"), ExecutionPolicy::Cli));
+        assert!(blocked_destination(ip("0.0.0.0"), ExecutionPolicy::Cli));
+    }
+
+    #[test]
+    fn ipv4_mapped_ipv6_is_judged_as_its_ipv4_address() {
+        assert!(blocked_destination(
+            ip("::ffff:127.0.0.1"),
+            ExecutionPolicy::Strict
+        ));
+        assert!(!blocked_destination(
+            ip("::ffff:127.0.0.1"),
+            ExecutionPolicy::Cli
+        ));
+        assert!(blocked_destination(
+            ip("::ffff:169.254.169.254"),
+            ExecutionPolicy::Cli
+        ));
+    }
+
+    #[test]
+    fn cli_relative_paths_are_confined_to_the_working_directory() {
+        // The resolved path is built from the canonical root, which on Windows
+        // carries the verbatim `\\?\` prefix, so compare against a canonical cwd.
+        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let inside = resolve_fs_path("target/c1_probe.txt").unwrap();
+        assert!(inside.starts_with(&cwd));
+        assert!(resolve_fs_path("../escape.txt").is_err());
+        let absolute = std::env::temp_dir().join("c1_absolute.txt");
+        assert_eq!(
+            resolve_fs_path(&absolute.display().to_string()).unwrap(),
+            absolute,
+            "CLI absolute paths are unchanged"
+        );
+    }
+
+    #[test]
+    fn handler_policy_confines_filesystem_to_the_project_root() {
+        let root = std::env::temp_dir().join(format!("nxl_c1_root_{}", std::process::id()));
+        let outside = std::env::temp_dir().join(format!("nxl_c1_out_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("data").join("inside.txt"), "ok").unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+
+        {
+            let _guard = ExecutionContextGuard::for_handler(&root);
+            assert_eq!(current_policy(), ExecutionPolicy::Strict);
+            assert!(resolve_fs_path("data/inside.txt").is_ok());
+            assert!(resolve_fs_path("../escape.txt").is_err());
+            assert!(
+                resolve_fs_path(&outside.join("secret.txt").display().to_string()).is_err(),
+                "absolute paths are refused in handlers"
+            );
+            assert_eq!(super::fs::read_to_string("data/inside.txt").unwrap(), "ok");
+            assert!(super::fs::write_string("../escape.txt", "x").is_err());
+            assert!(super::fs::remove_file("../escape.txt").is_err());
+            assert!(super::fs::create_dir("../new_dir").is_err());
+
+            let link = root.join("data").join("link.txt");
+            #[cfg(windows)]
+            let link_result = std::os::windows::fs::symlink_file(outside.join("secret.txt"), &link);
+            #[cfg(not(windows))]
+            let link_result = std::os::unix::fs::symlink(outside.join("secret.txt"), &link);
+            if link_result.is_ok() {
+                assert!(
+                    super::fs::read_to_string("data/link.txt").is_err(),
+                    "symlink escape must be rejected"
+                );
+            }
+        }
+        assert_eq!(
+            current_policy(),
+            ExecutionPolicy::Cli,
+            "policy restored on drop"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+}
+
+/// V1-P1: the execution context must cross every OS-thread boundary.
+#[cfg(test)]
+mod v1_context_tests {
+    use super::{
+        current_policy, resolve_fs_path, ExecContext, ExecutionContextGuard, ExecutionPolicy,
+    };
+    use crate::source::SourceFile;
+
+    fn temp_root(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("nxl_v1_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    /// A loopback port that nothing listens on: connecting is refused
+    /// immediately, so the test is fast and contacts no external system.
+    fn closed_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        port
+    }
+
+    #[test]
+    fn spawned_threads_inherit_the_strict_context() {
+        let root = temp_root("inherit");
+        let outside =
+            std::env::temp_dir().join(format!("nxl_v1_outside_{}.txt", std::process::id()));
+        std::fs::write(&outside, "secret").unwrap();
+
+        let context = {
+            let _guard = ExecutionContextGuard::for_handler(&root);
+            ExecContext::current()
+        };
+        let expected_root = root.clone();
+        let outside_path = outside.display().to_string();
+        let handle = std::thread::spawn(move || {
+            let _guard = ExecutionContextGuard::install(context);
+            assert_eq!(current_policy(), ExecutionPolicy::Strict);
+            assert!(resolve_fs_path("../escape.txt").is_err());
+            assert!(
+                resolve_fs_path(&outside_path).is_err(),
+                "absolute path outside the root must be refused in the child"
+            );
+            assert_eq!(
+                ExecContext::current().fs_root(),
+                Some(expected_root.as_path())
+            );
+        });
+        handle.join().unwrap();
+        // The child's guard must not leak into this thread.
+        assert_eq!(current_policy(), ExecutionPolicy::Cli);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(&outside);
+    }
+
+    #[test]
+    fn nested_spawned_threads_keep_the_context() {
+        let root = temp_root("nested");
+        let context = {
+            let _guard = ExecutionContextGuard::for_handler(&root);
+            ExecContext::current()
+        };
+        let expected_root = root.clone();
+        std::thread::spawn(move || {
+            let _guard = ExecutionContextGuard::install(context);
+            let inner_context = ExecContext::current();
+            std::thread::spawn(move || {
+                let _guard = ExecutionContextGuard::install(inner_context);
+                assert_eq!(current_policy(), ExecutionPolicy::Strict);
+                assert_eq!(
+                    ExecContext::current().fs_root(),
+                    Some(expected_root.as_path())
+                );
+            })
+            .join()
+            .unwrap();
+        })
+        .join()
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn context_is_restored_after_panic() {
+        let root = temp_root("panic");
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = ExecutionContextGuard::for_handler(&root);
+            panic!("boom");
+        }));
+        assert!(result.is_err());
+        assert_eq!(
+            current_policy(),
+            ExecutionPolicy::Cli,
+            "guard must restore the previous context while unwinding"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn concurrent_contexts_stay_isolated() {
+        let root_a = temp_root("concurrent_a");
+        let root_b = temp_root("concurrent_b");
+        let handles: Vec<_> = [root_a.clone(), root_b.clone()]
+            .into_iter()
+            .map(|root| {
+                std::thread::spawn(move || {
+                    let _guard = ExecutionContextGuard::for_handler(&root);
+                    let context = ExecContext::current();
+                    std::thread::spawn(move || {
+                        let _guard = ExecutionContextGuard::install(context);
+                        let seen = ExecContext::current().fs_root().unwrap().to_path_buf();
+                        assert_eq!(seen, root, "a thread must only see its own root");
+                    })
+                    .join()
+                    .unwrap();
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&root_a);
+        let _ = std::fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn nxl_spawned_tasks_inherit_the_handler_policy() {
+        let port = closed_port();
+        let source = SourceFile::new(
+            "spawn_policy.nxl",
+            format!(
+                "import std.http;\nfn work() {{ std.http.get(\"http://127.0.0.1:{port}/\"); }}\nlet t = spawn work();"
+            ),
+        );
+
+        // CLI context: loopback is allowed, so the task fails at connect time.
+        let cli_error = crate::vm::run(&source)
+            .expect_err("a closed port must fail")
+            .message;
+        assert!(
+            !cli_error.contains("blocked"),
+            "CLI context must not apply the strict policy: {cli_error}"
+        );
+        assert!(cli_error.contains("cannot connect"), "{cli_error}");
+
+        // Strict handler context: the spawned task must inherit it and refuse
+        // the loopback destination before connecting.
+        let root = temp_root("nxl_spawn");
+        let strict_error = {
+            let _guard = ExecutionContextGuard::for_handler(&root);
+            crate::vm::run(&source)
+                .expect_err("loopback must be blocked in a strict context")
+                .message
+        };
+        assert!(
+            strict_error.contains("blocked"),
+            "spawned task must inherit the strict policy: {strict_error}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn nested_nxl_spawned_tasks_inherit_the_handler_policy() {
+        let port = closed_port();
+        let source = SourceFile::new(
+            "nested_spawn_policy.nxl",
+            format!(
+                "import std.http;\nfn inner() {{ std.http.get(\"http://127.0.0.1:{port}/\"); }}\nfn outer() {{ let i = spawn inner(); let r = await i; }}\nlet o = spawn outer();"
+            ),
+        );
+        let root = temp_root("nxl_nested_spawn");
+        let strict_error = {
+            let _guard = ExecutionContextGuard::for_handler(&root);
+            crate::vm::run(&source)
+                .expect_err("the nested task must inherit the strict policy")
+                .message
+        };
+        assert!(
+            strict_error.contains("blocked"),
+            "nested spawned task must inherit the strict policy: {strict_error}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn blocking_pool_threads_do_not_leak_context() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let root = temp_root("blocking");
+        let root_for_task = root.clone();
+        rt.block_on(async {
+            // A guarded blocking task installs the strict context.
+            tokio::task::spawn_blocking(move || {
+                let _guard = ExecutionContextGuard::for_handler(&root_for_task);
+                assert_eq!(current_policy(), ExecutionPolicy::Strict);
+            })
+            .await
+            .unwrap();
+            // The pool reuses the thread; the guard must have restored it.
+            tokio::task::spawn_blocking(|| {
+                assert_eq!(
+                    current_policy(),
+                    ExecutionPolicy::Cli,
+                    "context leaked into a reused blocking thread"
+                );
+                assert!(ExecContext::current().fs_root().is_none());
+            })
+            .await
+            .unwrap();
+            // A panicking guarded task must not poison later tasks either.
+            let panicked = tokio::task::spawn_blocking(|| {
+                let _guard = ExecutionContextGuard::strict();
+                panic!("boom");
+            })
+            .await;
+            assert!(panicked.is_err());
+            tokio::task::spawn_blocking(|| {
+                assert_eq!(current_policy(), ExecutionPolicy::Cli);
+            })
+            .await
+            .unwrap();
+        });
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

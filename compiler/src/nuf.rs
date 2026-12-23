@@ -41,12 +41,22 @@ use serde_json::{json, Value};
 
 // ── Configuration ─────────────────────────────────────────────────────
 
+/// Default maximum request body size (owner-approved D3).
+pub const DEFAULT_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+/// Default whole-request timeout (owner-approved D3).
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct WebConfig {
     pub host: String,
     pub port: u16,
     /// The deployment environment this configuration was loaded for.
     pub environment: String,
+    /// Largest accepted request body in bytes (`[web] max_body_bytes`).
+    pub max_body_bytes: usize,
+    /// Whole-request deadline (`[web] request_timeout_secs`).
+    pub request_timeout: Duration,
     /// Problems found while parsing, surfaced by [`WebConfig::validate`]
     /// before the server binds. Empty for a well-formed manifest.
     pub problems: Vec<String>,
@@ -58,6 +68,8 @@ impl Default for WebConfig {
             host: "127.0.0.1".to_owned(),
             port: 8080,
             environment: "development".to_owned(),
+            max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
             problems: Vec::new(),
         }
     }
@@ -118,6 +130,18 @@ impl WebConfig {
                             .problems
                             .push(format!("web.port '{v}' is not a valid port number")),
                     },
+                    "max_body_bytes" => match v.parse() {
+                        Ok(bytes) => cfg.max_body_bytes = bytes,
+                        Err(_) => cfg.problems.push(format!(
+                            "web.max_body_bytes '{v}' is not a valid byte count"
+                        )),
+                    },
+                    "request_timeout_secs" => match v.parse() {
+                        Ok(secs) => cfg.request_timeout = Duration::from_secs(secs),
+                        Err(_) => cfg.problems.push(format!(
+                            "web.request_timeout_secs '{v}' is not a valid number of seconds"
+                        )),
+                    },
                     _ => {}
                 }
             }
@@ -162,6 +186,12 @@ impl WebConfig {
             || self.host.contains('/')
         {
             problems.push(format!("web.host '{}' is not a valid host", self.host));
+        }
+        if self.max_body_bytes == 0 {
+            problems.push("web.max_body_bytes must be greater than zero".to_owned());
+        }
+        if self.request_timeout.is_zero() {
+            problems.push("web.request_timeout_secs must be greater than zero".to_owned());
         }
         if problems.is_empty() {
             Ok(())
@@ -286,9 +316,36 @@ impl ServiceContainer {
 
 // ── Sessions ──────────────────────────────────────────────────────────
 
-#[derive(Default)]
+/// One live session: its values and the timestamps used for expiry.
+struct Session {
+    values: HashMap<String, String>,
+    created: Instant,
+    last_seen: Instant,
+}
+
+/// In-memory session store with absolute and idle expiry and a capacity bound.
+///
+/// Tokens come from the OS-backed CSPRNG ([`crate::security::generate_token`]),
+/// never from process ids or timestamps. Expired sessions are never returned as
+/// valid: every access re-checkes both deadlines and drops the record when it
+/// has expired. Cleanup happens under the same mutex as every other operation,
+/// so it is concurrency-safe.
 pub struct SessionStore {
-    sessions: Mutex<HashMap<String, HashMap<String, String>>>,
+    sessions: Mutex<HashMap<String, Session>>,
+    absolute_ttl: Duration,
+    idle_timeout: Duration,
+    capacity: usize,
+}
+
+impl Default for SessionStore {
+    fn default() -> Self {
+        // Owner-approved policy D1: 8 h absolute, 30 min idle, 10,000 sessions.
+        Self::with_policy(
+            Duration::from_secs(8 * 60 * 60),
+            Duration::from_secs(30 * 60),
+            10_000,
+        )
+    }
 }
 
 impl SessionStore {
@@ -296,39 +353,99 @@ impl SessionStore {
         Self::default()
     }
 
-    fn token() -> String {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        (
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos(),
-        )
-            .hash(&mut h);
-        format!("{:016x}", h.finish())
+    /// A store with an explicit policy; tests use short timeouts and small
+    /// capacities, production uses [`SessionStore::new`].
+    pub fn with_policy(absolute_ttl: Duration, idle_timeout: Duration, capacity: usize) -> Self {
+        Self {
+            sessions: Mutex::new(HashMap::new()),
+            absolute_ttl,
+            idle_timeout,
+            capacity: capacity.max(1),
+        }
+    }
+
+    fn expired(&self, session: &Session, now: Instant) -> bool {
+        now.duration_since(session.created) >= self.absolute_ttl
+            || now.duration_since(session.last_seen) >= self.idle_timeout
+    }
+
+    /// Drop every expired session. The caller holds the lock.
+    fn purge(&self, store: &mut HashMap<String, Session>, now: Instant) {
+        store.retain(|_, session| !self.expired(session, now));
+    }
+
+    /// Number of live (possibly not yet purged) session records.
+    pub fn len(&self) -> usize {
+        self.sessions.lock().unwrap().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// Create a new session and return its token.
+    ///
+    /// At capacity the store first purges expired records, then evicts the
+    /// least recently used session, so creation always succeeds, the bound is
+    /// never exceeded and the eviction order is predictable.
     pub fn create(&self) -> String {
         let mut store = self.sessions.lock().unwrap();
-        let mut token = Self::token();
-        while store.contains_key(&token) {
-            token = Self::token();
+        let now = Instant::now();
+        self.purge(&mut store, now);
+        if store.len() >= self.capacity {
+            if let Some(oldest) = store
+                .iter()
+                .min_by_key(|(_, session)| session.last_seen)
+                .map(|(token, _)| token.clone())
+            {
+                store.remove(&oldest);
+            }
         }
-        store.insert(token.clone(), HashMap::new());
+        let mut token = crate::security::generate_token(16);
+        while store.contains_key(&token) {
+            token = crate::security::generate_token(16);
+        }
+        store.insert(
+            token.clone(),
+            Session {
+                values: HashMap::new(),
+                created: now,
+                last_seen: now,
+            },
+        );
         token
     }
 
     pub fn set(&self, token: &str, key: &str, value: &str) {
-        if let Some(session) = self.sessions.lock().unwrap().get_mut(token) {
-            session.insert(key.to_owned(), value.to_owned());
+        let mut store = self.sessions.lock().unwrap();
+        let now = Instant::now();
+        let expired = match store.get_mut(token) {
+            None => return,
+            Some(session) => {
+                if self.expired(session, now) {
+                    true
+                } else {
+                    session.values.insert(key.to_owned(), value.to_owned());
+                    session.last_seen = now;
+                    false
+                }
+            }
+        };
+        if expired {
+            store.remove(token);
         }
     }
 
     pub fn get(&self, token: &str, key: &str) -> Option<String> {
-        self.sessions.lock().unwrap().get(token)?.get(key).cloned()
+        let mut store = self.sessions.lock().unwrap();
+        let now = Instant::now();
+        let session = store.get_mut(token)?;
+        if self.expired(session, now) {
+            store.remove(token);
+            return None;
+        }
+        session.last_seen = now;
+        session.values.get(key).cloned()
     }
 
     pub fn destroy(&self, token: &str) {
@@ -337,6 +454,141 @@ impl SessionStore {
 
     pub fn flush(&self) {
         self.sessions.lock().unwrap().clear();
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::SessionStore;
+    use std::collections::HashSet;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[test]
+    fn session_tokens_are_random_hex_and_unique() {
+        let store = SessionStore::new();
+        let mut seen = HashSet::new();
+        for _ in 0..1_000 {
+            let token = store.create();
+            assert_eq!(token.len(), 32, "16 random bytes hex-encoded");
+            assert!(token.chars().all(|c| c.is_ascii_hexdigit()), "{token}");
+            assert!(seen.insert(token), "duplicate session token");
+        }
+    }
+
+    #[test]
+    fn session_tokens_are_not_derived_from_process_or_time() {
+        let store = SessionStore::new();
+        let a = store.create();
+        let b = store.create();
+        assert_ne!(a, b);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let time_only = format!("{:016x}", nanos as u64);
+        let pid_only = format!("{:016x}", std::process::id());
+        assert!(!a.contains(&time_only), "token embeds the timestamp");
+        assert!(!a.contains(&pid_only), "token embeds the process id");
+        // The old scheme was exactly one 64-bit hash: 16 hex chars.
+        assert_ne!(a.len(), 16, "token must not be a single 64-bit hash");
+    }
+
+    #[test]
+    fn sessions_are_isolated_between_tokens() {
+        let store = SessionStore::new();
+        let a = store.create();
+        let b = store.create();
+        store.set(&a, "user", "alice");
+        assert_eq!(store.get(&b, "user"), None);
+        assert_eq!(store.get(&a, "user").as_deref(), Some("alice"));
+    }
+
+    #[test]
+    fn logout_destroys_the_session() {
+        let store = SessionStore::new();
+        let token = store.create();
+        store.set(&token, "user", "alice");
+        store.destroy(&token);
+        assert_eq!(store.get(&token, "user"), None);
+    }
+
+    #[test]
+    fn idle_sessions_expire_and_are_removed() {
+        let store =
+            SessionStore::with_policy(Duration::from_secs(60), Duration::from_millis(50), 10);
+        let token = store.create();
+        store.set(&token, "user", "alice");
+        assert_eq!(store.get(&token, "user").as_deref(), Some("alice"));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            store.get(&token, "user"),
+            None,
+            "expired session must not authenticate"
+        );
+        assert_eq!(
+            store.len(),
+            0,
+            "expired record must be dropped, not merely hidden"
+        );
+    }
+
+    #[test]
+    fn absolute_ttl_expires_despite_activity() {
+        let store =
+            SessionStore::with_policy(Duration::from_millis(150), Duration::from_secs(60), 10);
+        let token = store.create();
+        store.set(&token, "k", "v");
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(40));
+            let _ = store.get(&token, "k");
+        }
+        assert_eq!(
+            store.get(&token, "k"),
+            None,
+            "absolute TTL must win over activity"
+        );
+    }
+
+    #[test]
+    fn capacity_bound_evicts_least_recently_used() {
+        let store = SessionStore::with_policy(Duration::from_secs(60), Duration::from_secs(60), 3);
+        let a = store.create();
+        let b = store.create();
+        let _c = store.create();
+        std::thread::sleep(Duration::from_millis(5));
+        store.set(&a, "x", "1"); // a is now more recent than b
+        let _d = store.create();
+        assert_eq!(store.len(), 3, "capacity must never be exceeded");
+        assert_eq!(
+            store.get(&b, "x"),
+            None,
+            "least recently used session evicted"
+        );
+        assert_eq!(store.get(&a, "x").as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn concurrent_creation_never_exceeds_capacity() {
+        let store = Arc::new(SessionStore::with_policy(
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+            50,
+        ));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let store = store.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..50 {
+                        store.create();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert!(store.len() <= 50, "capacity exceeded under concurrency");
     }
 }
 
@@ -803,13 +1055,33 @@ impl App {
         self.composed()
     }
 
-    /// Build a Router with CORS + logging middleware applied.
+    /// Build a Router with CORS + logging middleware and the default request
+    /// limits applied ([`DEFAULT_MAX_BODY_BYTES`], [`DEFAULT_REQUEST_TIMEOUT`]).
     pub fn into_router(self) -> Router {
+        self.into_router_with_limits(DEFAULT_MAX_BODY_BYTES, DEFAULT_REQUEST_TIMEOUT)
+    }
+
+    /// Build a Router with explicit request-size and request-time limits.
+    ///
+    /// The body limit rejects oversized requests with 413 before the payload is
+    /// buffered; the timeout answers 504 for requests that outlive the deadline.
+    /// The timeout bounds the *response*, not the work: a blocking VM task that
+    /// is already running is not cancelled by it.
+    pub fn into_router_with_limits(
+        self,
+        max_body_bytes: usize,
+        request_timeout: Duration,
+    ) -> Router {
         let state = self.state.clone();
         self.composed()
             .with_state(state)
             .layer(axum::middleware::from_fn(cors_headers))
             .layer(axum::middleware::from_fn(request_logger))
+            .layer(axum::middleware::from_fn_with_state(
+                request_timeout,
+                request_timeout_middleware,
+            ))
+            .layer(axum::extract::DefaultBodyLimit::max(max_body_bytes))
     }
 
     /// Start the HTTP server. Blocks the current thread.
@@ -840,9 +1112,12 @@ impl App {
     ) -> std::io::Result<()> {
         let addr = format!("{}:{}", config.host, config.port);
         let listener = tokio::net::TcpListener::bind(&addr).await?;
-        axum::serve(listener, self.into_router())
-            .with_graceful_shutdown(shutdown)
-            .await
+        axum::serve(
+            listener,
+            self.into_router_with_limits(config.max_body_bytes, config.request_timeout),
+        )
+        .with_graceful_shutdown(shutdown)
+        .await
     }
 
     /// Bind the TCP listener without serving; used by tests.
@@ -896,6 +1171,18 @@ async fn request_logger(req: axum::extract::Request, next: axum::middleware::Nex
     let response = next.run(req).await;
     eprintln!("nuf: {} {} {}", method, path, response.status().as_u16());
     response
+}
+
+/// Answer 504 when a request outlives the configured deadline.
+async fn request_timeout_middleware(
+    axum::extract::State(timeout): axum::extract::State<Duration>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    match tokio::time::timeout(timeout, next.run(req)).await {
+        Ok(response) => response,
+        Err(_) => (StatusCode::GATEWAY_TIMEOUT, "Gateway Timeout").into_response(),
+    }
 }
 
 /// Reject requests that do not carry a valid authenticated session (401).

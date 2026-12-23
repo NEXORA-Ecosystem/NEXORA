@@ -589,6 +589,16 @@ pub struct SiteContext {
     /// including failure, is remembered). Keyed by the handler path relative to
     /// the project root.
     pub(crate) handler_programs: HandlerCache,
+    /// Bounds concurrently executing handler VMs (owner-approved D4: twice the
+    /// available CPU cores). A permit is held until the VM actually finishes.
+    pub(crate) handler_slots: Arc<tokio::sync::Semaphore>,
+}
+
+/// Handler concurrency for this machine (owner-approved D4).
+pub fn handler_concurrency() -> usize {
+    2 * std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
 }
 
 impl SiteContext {
@@ -597,6 +607,7 @@ impl SiteContext {
             root,
             site,
             handler_programs: HandlerCache::new(128),
+            handler_slots: Arc::new(tokio::sync::Semaphore::new(handler_concurrency())),
         }
     }
 
@@ -1044,5 +1055,25 @@ mod handler_context_tests {
 
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn handler_slots_bound_concurrent_execution() {
+        let dir = std::env::temp_dir().join(format!("nxl_slots_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let context = SiteContext::new(dir.clone(), Site::default());
+        let capacity = super::handler_concurrency();
+        assert_eq!(context.handler_slots.available_permits(), capacity);
+
+        let held: Vec<_> = (0..capacity)
+            .map(|_| context.handler_slots.clone().try_acquire_owned().unwrap())
+            .collect();
+        assert!(
+            context.handler_slots.clone().try_acquire_owned().is_err(),
+            "overload must be rejected, not queued"
+        );
+        drop(held);
+        assert!(context.handler_slots.clone().try_acquire_owned().is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

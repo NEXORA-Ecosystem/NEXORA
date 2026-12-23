@@ -139,10 +139,10 @@ Summary: `C:\Users\mirro\AppData\Local\Temp\opencode\cr9\cr9_checks_summary.txt`
 | Platform | Status | Label |
 |---|---|---|
 | Windows x86_64 MSVC | Full local validation passed (above) | VERIFIED |
-| macOS 26.7.3 ARM64 | Not available locally; no CI run executed in CR.9 | BLOCKED |
-| Ubuntu / Linux | Not available locally (no WSL distro, no Docker) | BLOCKED |
+| macOS ARM64 | CI run `51188526469` on `fe5bfd1` (contains this fix): `test (macos-latest)` job `158101269109` SUCCESS, step `cargo test --workspace --no-fail-fast` success | VERIFIED at job level (per-test log not retrievable here) |
+| Ubuntu / Linux | CI run `51188526469`: `test (ubuntu-latest)` job `158101269111` SUCCESS | VERIFIED at job level |
 
-Windows-only validation is not represented as cross-platform certification. The macOS failure was not reproduced, and the fix was not executed on macOS.
+Windows-only validation is not represented as cross-platform certification; the macOS and Ubuntu statements rest on CI job conclusions for the pushed commit, not on local execution. `macos-latest` resolves to Apple Silicon (arm64) per the runner notice previously observed in the annotations.
 
 ## 12. Remaining risks
 
@@ -153,6 +153,9 @@ Windows-only validation is not represented as cross-platform certification. The 
 
 ## 13. Final disposition
 
-**PARTIALLY COMPLETE - LOCAL REMEDIATION VERIFIED / macOS VALIDATION PENDING.**
+**COMPLETE - macOS ARM64 CI VALIDATION PASSED; ROOT CAUSE REMAINS INFERRED (NOT LOG-CONFIRMED).**
 
-Owner action required: run CI on the fixed source (requires owner commit/push and a CI run - no Git operation was performed here) and, if the macOS leg fails again, provide the authenticated log for confirmation.
+- Owner committed and pushed the fix as `fe5bfd1bf729355328f381b7825aeb88fb530db0`.
+- CI run `51188526469` on `fe5bfd1` passed all 7 jobs, including the macOS, Ubuntu, and Windows test legs (VERIFIED at job level via the public API).
+- The original macOS failure was not reproduced locally, and the specific per-test log for the new run is not retrievable in this environment; the inference that the temp-file collision caused the macOS failure is therefore strengthened by the passing run but not proven line-by-line.
+- No recurrence of the macOS failure was observed on the fixed source. One passing run does not statistically prove the flake is gone.

@@ -70,9 +70,10 @@ No dependency, workflow, API, DB, VM/Node, language-semantic, or production code
 |---|---|---|---|---|---|---|
 | 50591012680 | `14bab338a010fad926d26e3724db26440e9c5a80` | 2026-12-20T06:25:32Z | FAILURE | FAILURE | FAILURE | All non-test jobs SUCCESS. All 3 test jobs failed at `cargo test --workspace --no-fail-fast`. Job logs inaccessible (HTTP 403). Run predates CR.4/CR.5 test fixes; cannot validate fixes. |
 | 50663704876 | `e1b8648742450ca3631ed7f2c8f676b19c17ff94` | 2026-12-20T18:32:28Z | SUCCESS | SUCCESS | SUCCESS | Entire run SUCCESS (all 7 jobs), on the commit containing the CR.4/CR.5 test changes and reports. |
-| 50665116787 | `bfa391a03d1702c83b6eaf560f7b24b6f3446c63` | 2026-12-20T18:45:44Z | SUCCESS | FAILURE | SUCCESS | Current HEAD. Only macOS test leg failed (job `156336411359`, exit code 101). Compiler tree identical to the green `e1b8648` run, so this is intermittent; specific failing test unknown (logs HTTP 403). |
+| 50665116787 | `bfa391a03d1702c83b6eaf560f7b24b6f3446c63` | 2026-12-20T18:45:44Z | SUCCESS | FAILURE | SUCCESS | Only macOS test leg failed (job `156336411359`, exit code 101). Owner later supplied the authenticated log details: `project_tests::multi_file_runs_identically_on_both_runtimes`, VM `["42"]` vs Node `["8"]`. |
+| 51188526469 | `fe5bfd1bf729355328f381b7825aeb88fb530db0` | 2026-12-22T22:38:39Z | SUCCESS | SUCCESS | SUCCESS | Post-CR.9-fix run: all 7 jobs SUCCESS (macOS test job `158101269109`, Ubuntu `158101269111`, Windows `158101269107`). |
 
-**CI-history interpretation (CR.6):** the all-platform green run on `e1b8648` shows the CR.4/CR.5 test fixes passed CI on Ubuntu, Windows, and macOS. The macOS-only failure on the later `bfa391a` run involves an identical compiler tree, so it is an intermittent macOS failure that remains unresolved pending authenticated logs.
+**CI-history interpretation (CR.6/CR.9):** the all-platform green run on `e1b8648` shows the CR.4/CR.5 test fixes passed CI on Ubuntu, Windows, and macOS. The macOS-only failure on the later `bfa391a` run involved an identical compiler tree, i.e. an intermittent macOS failure; CR.9 identified its most likely cause (non-unique temp JS filenames) from owner-supplied authenticated log details, applied a minimal fix, and the post-fix run `51188526469` is green on all three platforms. Per-test log confirmation of the exact original failure remains unavailable in this environment.
 
 **No new CI run was executed by the assistant** (no commit/push performed; owner authorisation required). The runs above were pushed by the repository owner.
 
@@ -132,7 +133,7 @@ No dependency, workflow, API, DB, VM/Node, language-semantic, or production code
 - Correction (minimal): `temp_js_path()` now uses process id + atomic counter. No assertions weakened, no retries, no tests skipped.
 - New regression tests: `temporary_js_paths_are_unique_across_threads`, `parallel_js_runs_keep_their_own_output`, `multiple_modules_run_identically_on_both_runtimes`.
 - Local Windows validation (all exit 0): fmt, clippy, focused tests, frontend target `132 passed; 0 failed`, full workspace `53 targets; 1332 passed; 0 failed`, release build.
-- macOS ARM64 validation: BLOCKED (no macOS environment, no CI run). Ubuntu: BLOCKED.
-- CR.9 disposition: **PARTIALLY COMPLETE - LOCAL REMEDIATION VERIFIED / macOS VALIDATION PENDING** (`CR9_MULTI_FILE_RUNTIME_PARITY_REMEDIATION_REPORT.md`).
+- macOS ARM64 validation: PASS after owner push `fe5bfd1` - CI run `51188526469` passed all 7 jobs including `test (macos-latest)` (`158101269109`), `test (ubuntu-latest)` (`158101269111`) and `test (windows-latest)` (`158101269107`) at job level (VERIFIED via public API).
+- CR.9 disposition: **COMPLETE - macOS ARM64 CI VALIDATION PASSED; ROOT CAUSE REMAINS INFERRED (NOT LOG-CONFIRMED)** (`CR9_MULTI_FILE_RUNTIME_PARITY_REMEDIATION_REPORT.md`).
 
 **No production-readiness, release-readiness, or Programme B closure claim is made.**

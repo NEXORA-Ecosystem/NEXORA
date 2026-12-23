@@ -142,15 +142,26 @@ impl<T: Send + 'static> Task<T> {
 }
 
 /// Spawn a named task that runs `f` on a new OS thread.
+///
+/// The caller's execution context (security policy and filesystem root) is
+/// captured before the thread starts and installed in the child before `f`
+/// runs: a task spawned inside a strict NUF handler must never silently
+/// downgrade to CLI permissions. Nested spawns inherit recursively, and the
+/// guard restores the child's previous context on completion, early return,
+/// error or panic.
 pub fn spawn<F, T>(name: impl Into<String>, f: F) -> Task<T>
 where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
     let name = name.into();
+    let context = crate::stdlib::ExecContext::current();
     let handle = thread::Builder::new()
         .name(name.clone())
-        .spawn(f)
+        .spawn(move || {
+            let _context = crate::stdlib::ExecutionContextGuard::install(context);
+            f()
+        })
         .expect("failed to spawn thread");
     Task {
         handle: Some(handle),
@@ -481,5 +492,122 @@ impl Clone for Barrier {
         Self {
             inner: self.inner.clone(),
         }
+    }
+}
+
+/// V1-P2: `spawn` must carry the parent's execution context into the child.
+#[cfg(test)]
+mod context_tests {
+    use super::spawn;
+    use crate::stdlib::{current_policy, ExecContext, ExecutionContextGuard, ExecutionPolicy};
+
+    fn temp_root(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("nxl_v1p2_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn strict_context_is_inherited_by_spawned_tasks() {
+        let root = temp_root("strict");
+        let task = {
+            let _guard = ExecutionContextGuard::for_handler(&root);
+            spawn("strict_task", || {
+                assert_eq!(current_policy(), ExecutionPolicy::Strict);
+                ExecContext::current().fs_root().map(|p| p.to_path_buf())
+            })
+        };
+        let seen = task.join().unwrap();
+        assert_eq!(seen.as_deref(), Some(root.as_path()));
+        assert_eq!(
+            current_policy(),
+            ExecutionPolicy::Cli,
+            "parent context restored after the guard block"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cli_context_is_inherited_by_spawned_tasks() {
+        let task = spawn("cli_task", || {
+            assert_eq!(current_policy(), ExecutionPolicy::Cli);
+            ExecContext::current().fs_root().is_none()
+        });
+        assert!(task.join().unwrap());
+    }
+
+    #[test]
+    fn nested_spawns_keep_the_context() {
+        let root = temp_root("nested");
+        let expected = root.clone();
+        let outer = {
+            let _guard = ExecutionContextGuard::for_handler(&root);
+            spawn("outer", move || {
+                assert_eq!(current_policy(), ExecutionPolicy::Strict);
+                spawn("inner", move || {
+                    assert_eq!(current_policy(), ExecutionPolicy::Strict);
+                    ExecContext::current().fs_root().unwrap().to_path_buf()
+                })
+                .join()
+                .unwrap()
+            })
+        };
+        assert_eq!(outer.join().unwrap(), expected);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn concurrent_tasks_keep_their_own_contexts() {
+        let root_a = temp_root("concurrent_a");
+        let root_b = temp_root("concurrent_b");
+        let run = |root: std::path::PathBuf| {
+            let _guard = ExecutionContextGuard::for_handler(&root);
+            spawn("worker", move || {
+                ExecContext::current().fs_root().unwrap().to_path_buf()
+            })
+        };
+        let a = run(root_a.clone());
+        let b = run(root_b.clone());
+        assert_eq!(a.join().unwrap(), root_a);
+        assert_eq!(b.join().unwrap(), root_b);
+        let _ = std::fs::remove_dir_all(&root_a);
+        let _ = std::fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn panic_in_a_task_is_reported_and_following_tasks_are_unaffected() {
+        let root = temp_root("panic");
+        let failed = {
+            let _guard = ExecutionContextGuard::for_handler(&root);
+            spawn("panic_task", || -> () { panic!("boom") })
+        };
+        assert!(
+            failed.join().is_err(),
+            "a panicked task must report an error"
+        );
+        assert_eq!(current_policy(), ExecutionPolicy::Cli);
+        let after = spawn("after", current_policy);
+        assert_eq!(after.join().unwrap(), ExecutionPolicy::Cli);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sequential_tasks_do_not_leak_context() {
+        let root = temp_root("sequential");
+        {
+            let _guard = ExecutionContextGuard::for_handler(&root);
+            spawn("strict_task", || ()).join().unwrap();
+        }
+        let later = spawn("later", || {
+            (current_policy(), ExecContext::current().fs_root().is_some())
+        });
+        let (policy, has_root) = later.join().unwrap();
+        assert_eq!(policy, ExecutionPolicy::Cli);
+        assert!(
+            !has_root,
+            "a later task must not inherit a finished task's root"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

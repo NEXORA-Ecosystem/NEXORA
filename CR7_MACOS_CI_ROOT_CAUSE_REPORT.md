@@ -183,3 +183,4 @@ No release-readiness, production-readiness, or Programme B closure claim is made
 - Mapping (VERIFIED from the test source at lines 1179-1198): `left` is the VM output and `right` is the Node.js stdout lines. So the VM produced `42` and the JS runtime produced `8`.
 - This resolves the CR.7 section 5 items "failing test target", "failing test name" and "error message" from BLOCKED. Log retrieval itself remains unavailable in this environment (no `gh`, no token, API 403).
 - Root-cause investigation and remediation are recorded in `CR9_MULTI_FILE_RUNTIME_PARITY_REMEDIATION_REPORT.md`.
+- Follow-up (owner push `fe5bfd1`): CI run `51188526469` passed all 7 jobs, including `test (macos-latest)` job `158101269109` (VERIFIED at job level via the public API). The macOS failure has not recurred on the fixed source; root cause remains INFERRED because the per-test log is still not retrievable here.

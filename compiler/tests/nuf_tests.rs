@@ -320,3 +320,46 @@ fn auth_and_csrf_guards_protect_routes() {
     assert!(ok.contains("200 OK"), "{ok}");
     assert!(ok.contains("\"saved\":true"), "{ok}");
 }
+
+#[test]
+fn request_timeout_layer_answers_504_without_waiting_for_the_handler() {
+    let mut app = nuf::App::new();
+    app.get("/slow", |_| async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        nuf::json_response(&serde_json::json!({ "late": true }))
+    });
+    // 50 ms request deadline against a 500 ms handler.
+    let router = app.into_router_with_limits(1024 * 1024, Duration::from_millis(50));
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let listener = rt
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    std::mem::forget(rt);
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+    });
+    std::thread::sleep(Duration::from_millis(300));
+
+    let started = std::time::Instant::now();
+    let res = http_get(&addr, "/slow");
+    assert!(res.contains("504"), "{res}");
+    assert!(res.contains("Gateway Timeout"), "{res}");
+    assert!(
+        started.elapsed() < Duration::from_millis(400),
+        "the 504 must not wait for the handler to finish"
+    );
+    // The handler future is not cancelled by the timeout; let it finish so it
+    // does not race with test shutdown.
+    std::thread::sleep(Duration::from_millis(400));
+}
