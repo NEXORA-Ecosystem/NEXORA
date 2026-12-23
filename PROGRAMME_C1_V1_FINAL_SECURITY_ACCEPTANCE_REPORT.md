@@ -13,7 +13,8 @@ Consolidate the evidence for the V-1 remediation (V1-P1, V1-P2, V1-P3) into one 
 
 ## 2. Repository baseline and working-tree state
 
-- Path `C:\xampp\htdocs\nxl`, branch `main`, HEAD `fe5bfd1`, matching the expected baseline; the branch is level with `origin/main` (the owner has not pushed the V1 work).
+- Path `C:\xampp\htdocs\nxl`, branch `main`, HEAD `fe5bfd1`, matching the expected baseline at the time of writing; the branch was level with `origin/main`.
+- Post-report update: the owner approved publication and the listed files were committed as `5f957c3f05132df90426923f02a56bb354784b5d` and pushed to `origin/main`.
 - 12 tracked files modified, 17 untracked reports before this document (18 including it).
 - No staged files; no Git operation was performed in this assignment.
 - The latest CI run (`51188526469`, 7/7 jobs green) was for `fe5bfd1`, which **does not contain** the Programme C1/V1 changes. It is not evidence for this work.
@@ -40,7 +41,9 @@ Cumulative test growth: 1,332 (pre-C1) -> 1,349 (C1) -> 1,355 (P1) -> 1,361 (P2)
 - Context propagation: VM spawn, `concurrency::spawn`, nested spawns, NUF handler end to end, blocking-pool restoration, concurrent strict requests.
 
 ### Cross-platform CI verified
-- **None.** No CI run exists for these changes. AC-15 (C1) and its V1 equivalents remain NOT VERIFIED.
+- CI run `51411178335` (run #29), commit `5f957c3f05132df90426923f02a56bb354784b5d`, **attempt 3**, conclusion **success** (2026-12-23): all seven jobs passed - `test (macos-latest)` job `158879049679` (runner `1000000067`; `cargo test --workspace --no-fail-fast` success), `test (ubuntu-latest)` job `158879150644`, `test (windows-latest)` job `158879128339`, plus fmt, clippy, dependency-audit and release build.
+- Attempts 1 and 2 were **not** green: the macOS job was cancelled while queued (never assigned a runner, no steps executed) because of macOS runner capacity, so the workflow conclusion was failure. Only attempt 3, in which the macOS test leg actually ran and passed, is accepted as cross-platform evidence.
+- AC-15 is therefore **PASS at job level**; per-test log detail still requires authentication (job conclusions are public).
 
 ### Partially verified
 - Filesystem end-to-end: `std::fs` is not callable from NXL at this baseline; context inheritance for it is mechanism-tested only.
@@ -118,6 +121,6 @@ The owner accepted V1-P1/V1-P2/V1-P3 with documented exceptions; this report rec
 
 ## 11. Disposition
 
-**V1 ACCEPTED LOCALLY - CROSS-PLATFORM CI NOT YET VERIFIED.**
+**V1 ACCEPTED - CROSS-PLATFORM CI VERIFIED (run `51411178335`, attempt 3, commit `5f957c3`).**
 
-Awaiting owner authorisation to commit and push the file list in section 8. After that approval, the existing GitHub Actions workflow must run and all three test legs (Ubuntu, Windows, macOS) plus fmt, clippy, release build and dependency audit must pass. A partially successful workflow will not be reported as green. Programme C2 remains unauthorised, and no production certification is claimed.
+The workflow passed all seven jobs on Ubuntu, Windows and macOS. The two earlier attempts were not green (the macOS job was cancelled while queued and never executed) and are recorded as such; only attempt 3, where the macOS test leg actually ran and passed, is accepted. Programme C2 remains unauthorised, and no production certification is claimed.
