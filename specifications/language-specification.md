@@ -1,5 +1,14 @@
 # NXL Language Specification
 
+> **Status (Programme C2 Phase 1 reconciliation).** This is the *design*
+> specification. It states intended semantics, not implemented ones. What the
+> compiler actually accepts and executes is recorded in
+> [language-conformance.md](language-conformance.md) (with machine-checked IDs
+> executed by `compiler/tests/conformance_tests.rs`) and per backend in
+> [backend-capability-matrix.md](backend-capability-matrix.md). The implemented
+> subset is summarised in [../docs/04-language-reference.md](../docs/04-language-reference.md).
+> Do not read a construct here as implemented unless the matrix says so.
+
 ## 1. Purpose
 
 NXL is the primary language of the NEXORA platform. It is designed to unify application logic, database access, async execution, UI composition, cross-platform runtime behavior, and foreign interop under a single language model.

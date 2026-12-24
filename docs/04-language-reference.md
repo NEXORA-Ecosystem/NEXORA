@@ -1,6 +1,16 @@
 # Language Reference (implemented subset)
 
-The canonical description is [specifications/nxl-grammar.ebnf](../specifications/nxl-grammar.ebnf). The parser in `compiler/src/parser.rs` accepts the following forms (tested by `compiler/tests/language_frontend_tests.rs`):
+> **Status (Programme C2 Phase 1 reconciliation).** This document describes the
+> *implemented subset* only. The design-level specification is
+> [specifications/language-specification.md](../specifications/language-specification.md);
+> a design in that document is not a claim of implementation. The authoritative
+> evidence of what is implemented is the conformance matrix
+> ([specifications/language-conformance.md](../specifications/language-conformance.md))
+> with its machine-checked IDs, plus per-backend declarations in
+> [specifications/backend-capability-matrix.md](../specifications/backend-capability-matrix.md).
+> Where this document and the matrix disagree, the matrix (locked by tests) wins.
+
+The canonical grammar is [specifications/nxl-grammar.ebnf](../specifications/nxl-grammar.ebnf). The parser in `compiler/src/parser.rs` accepts the following forms (tested by `compiler/tests/language_frontend_tests.rs`):
 
 - variables: `let x = 1;`, `let mut i = 0;`, `let name: Int = 42;` (`let` is immutable by default; `mut` makes it assignable)
 - constants/mutability: `const` (lowered as an immutable binding, no compile-time evaluation), `mut`

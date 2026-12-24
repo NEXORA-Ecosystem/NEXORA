@@ -16,6 +16,29 @@ result with the specification. The classification is locked by
 `compiler/tests/module_3_1_a5_tests.rs`, so a change in behaviour without a
 change in this matrix fails the conformance suite.
 
+## Implemented vs design-level (Programme C2 Phase 1 reconciliation)
+
+This matrix is the authoritative record of what is **implemented**. Every row
+with status `Implemented`, `Partially implemented` or `Experimental` names its
+regression test in the `Evidence` column; the machine-readable ID appendix
+below is executed by `compiler/tests/conformance_tests.rs`, which asserts exact
+VM output, exact `NXL####` refusals and declared backend outcomes.
+
+[`specifications/language-specification.md`](language-specification.md) is the
+**design** specification. Its broader goals, semantics and examples (for
+example `Option`/`Result` values, trait objects, relative imports and privacy,
+nullability, coroutines, and full generic monomorphisation) are not claims of
+implementation. A construct not recorded here is not implemented, even if it
+appears in the design specification or the grammar. The implemented subset is
+summarised in [`docs/04-language-reference.md`](../docs/04-language-reference.md),
+and per-backend support is declared in
+[`backend-capability-matrix.md`](backend-capability-matrix.md).
+
+Known divergence found by the Phase 1 harness: `LC-024` (conditional
+expression) prints `1` on the VM but fails on the JavaScript backend because
+the emitted conditional result variable is declared inside the `if` branch. It
+is locked as `diverges` in the capability matrix; the fix belongs to WS-01.
+
 ## Status vocabulary
 
 | Status | Meaning |
@@ -221,3 +244,62 @@ cargo test --workspace --no-fail-fast   # the full regression suite
 The conformance suite asserts, for every row above, that the construct either
 lowers and runs (with the documented output) or is refused with the documented
 diagnostic. A behaviour change without a matrix change fails the suite.
+
+## Machine-readable matrix IDs (Programme C2 Phase 1)
+
+`compiler/tests/conformance_tests.rs` is the executable matrix: each row below
+is executed by `every_row_matches_its_declared_outcome_on_the_vm` (positive
+output, `NXL####` lowering refusal or runtime diagnostic), and, where declared,
+by `javascript_rows_agree_with_the_vm`, `wasm_and_native_rows_compile_where_declared`
+or `backend_refusal_rows_match_documented_diagnostics`. `the_documented_matrices_match_this_harness`
+checks the ID set, construct names and area names below, plus the backend
+statuses in `specifications/backend-capability-matrix.md`, against the harness
+data; negative self-tests prove that a missing or mismatched row fails the
+gate. IDs are permanent and are never renumbered or reused.
+
+| ID | Construct | Area |
+| --- | --- | --- |
+| LC-001 | let binding | Declarations |
+| LC-002 | function declaration | Declarations |
+| LC-003 | struct declaration and field access | Declarations |
+| LC-004 | enum declaration and match | Declarations |
+| LC-005 | class with methods | Declarations |
+| LC-006 | impl block | Declarations |
+| LC-010 | if / else | Statements |
+| LC-011 | while loop | Statements |
+| LC-012 | for over an array | Statements |
+| LC-013 | for over an integer range | Statements |
+| LC-014 | break and continue | Statements |
+| LC-015 | try / catch | Statements |
+| LC-016 | match with a binding pattern | Statements |
+| LC-020 | scalar literals | Expressions |
+| LC-022 | array literal and index read | Expressions |
+| LC-023 | map literal | Expressions |
+| LC-024 | conditional expression | Expressions |
+| LC-025 | closure literal | Expressions |
+| LC-030 | arithmetic precedence | Operators |
+| LC-031 | comparison operators | Operators |
+| LC-032 | boolean operators | Operators |
+| LC-033 | string concatenation | Operators |
+| LC-034 | compound assignment | Operators |
+| LC-040 | annotated scalar types | Types |
+| LC-041 | array type annotation | Types |
+| LC-050 | std.math | Modules |
+| LC-051 | std.strings | Modules |
+| LC-042 | unknown type Char | Types |
+| LC-052 | unknown stdlib function | Modules |
+| LC-053 | VM-only std.http rejected by JS and native backends | Backends |
+| LC-054 | cross-backend scalar arithmetic | Backends |
+| LC-072 | division by zero | Operators |
+| LC-060 | match expression | Expressions |
+| LC-061 | tuple literal | Expressions |
+| LC-062 | bitwise and | Operators |
+| LC-063 | in operator | Operators |
+| LC-064 | character literal | Expressions |
+| LC-065 | null literal | Expressions |
+| LC-066 | yield | Statements |
+| LC-067 | unsafe block | Statements |
+| LC-068 | safe navigation operator | Expressions |
+| LC-069 | new expression | Expressions |
+| LC-070 | set literal | Expressions |
+| LC-071 | redeclaration in the same scope | Declarations |
