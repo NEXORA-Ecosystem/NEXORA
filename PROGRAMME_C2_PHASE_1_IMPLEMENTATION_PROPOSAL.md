@@ -1,8 +1,8 @@
 # Programme C2 Phase 1 Implementation Proposal - Executable Conformance Baseline
 
-**Programme:** NEXORA Programme C2 | **Baseline:** `b7cd56f` | **Status:** IMPLEMENTED - awaiting owner-authorised commit/push for three-platform CI
+**Programme:** NEXORA Programme C2 | **Baseline:** `b7cd56f` | **Status:** ACCEPTED (`9c7f101`, CI run `51539143940` attempt 1, 7/7 SUCCESS)
 **Tasks in scope:** C2-04-T1, C2-04-T2, C2-04-T5 (C2-04-T3/T4 follow in the next phase increment)
-**Outcome:** implementation complete; local Windows MSVC validation green. See `PROGRAMME_C2_PHASE_1_COMPLETION_REPORT.md`. This document remains the approved scope record, not a claim of CI acceptance.
+**Outcome:** implementation complete and accepted on Ubuntu, Windows and macOS. See `PROGRAMME_C2_PHASE_1_COMPLETION_REPORT.md`. This document remains the approved scope record.
 
 ---
 

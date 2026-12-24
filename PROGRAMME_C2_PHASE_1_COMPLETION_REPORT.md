@@ -1,7 +1,7 @@
 # Programme C2 Phase 1 Completion Report - Executable Conformance Baseline
 
-**Programme:** NEXORA Programme C2 | **Baseline:** `b7cd56f` | **Tasks:** C2-04-T1, C2-04-T2, C2-04-T5
-**Local validation:** complete and green on Windows MSVC | **Cross-platform CI:** pending owner-authorised commit/push
+**Programme:** NEXORA Programme C2 | **Baseline:** `b7cd56f` | **Phase commit:** `9c7f101` | **Tasks:** C2-04-T1, C2-04-T2, C2-04-T5
+**Local validation:** complete and green on Windows MSVC | **Cross-platform CI:** PASS (run `51539143940`, attempt 1, all 7 jobs SUCCESS) | **Phase status:** ACCEPTED
 
 ---
 
@@ -47,6 +47,22 @@ Transient local flake observed during the retry: `dev_tests::sse_reloads_after_e
 
 An earlier full batch attempt timed out after 90 minutes with the shell killed; individual step reruns completed normally (workspace ~2 minutes). The timeout was a harness/shell issue, not a test hang.
 
+### Cross-platform CI (commit `9c7f10142cb625ffd93fe377a65faf188657f142`)
+
+GitHub Actions run **`51539143940`**, attempt 1, conclusion **`success`**; all 7 jobs succeeded:
+
+| Job | Conclusion |
+| --- | --- |
+| `build` | success |
+| `fmt` | success |
+| `test (ubuntu-latest)` | success |
+| `test (windows-latest)` | success |
+| `test (macos-latest)` | success |
+| `clippy` | success |
+| `dependency-audit` | success |
+
+Run URL: `https://github.com/NEXORA-Ecosystem/NEXORA/actions/runs/51539143940`
+
 ## 5. Acceptance criteria status (proposal §9)
 
 | # | Criterion | Status |
@@ -55,10 +71,10 @@ An earlier full batch attempt timed out after 90 minutes with the shell killed; 
 | 2 | `conformance_tests.rs` executes every row; a missing row fails | PASS (including four negative gate self-tests) |
 | 3 | Backend capability matrix is data-driven and published Markdown matches | PASS |
 | 4 | Positive, negative and diagnostic rows in every major area | PASS (enforced by `every_language_area_has_positive_and_negative_rows`) |
-| 5 | Workspace green: 0 failed; fmt/clippy/audit/release exit 0 | PASS locally on Windows MSVC |
-| 6 | CI green on Ubuntu, Windows and macOS for the pushed commit | PENDING commit/push |
+| 5 | Workspace green: 0 failed; fmt/clippy/audit/release exit 0 | PASS locally on Windows MSVC, and across all CI jobs |
+| 6 | CI green on Ubuntu, Windows and macOS for the pushed commit | PASS (run `51539143940`, attempt 1, 7/7 SUCCESS) |
 | 7 | No production source file changed | PASS |
 
 ## 6. Phase boundary
 
-Phase 1 stops here. Three-platform CI validation requires owner-authorised commit/push to `origin/main`. Later C2 phases and the WS-01 fix for LC-024 are not part of this phase and remain unauthorised. Untracked Programme C2 initiation reports from the initiation assessment are preserved in the working tree.
+Phase 1 is accepted: all seven acceptance criteria pass, with cross-platform CI green on `9c7f101`. Later C2 phases and the WS-01 fix for LC-024 are not part of this phase and remain unauthorised. Untracked Programme C2 initiation reports from the initiation assessment are preserved in the working tree.
