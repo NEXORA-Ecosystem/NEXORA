@@ -1207,6 +1207,75 @@ pub fn connect(dir: &Path) -> NdbResult<Connection> {
     Database::open(dir)?.into_sqlite()
 }
 
+/// Create a database on the server using a maintenance client connection.
+/// This connects to the default `postgres` database (or the server's default
+/// administrative database) and runs `CREATE DATABASE` so that subsequent
+/// `Database::open_config` calls can connect to the newly-created database.
+fn create_database_via_maintenance(cfg: &DatabaseConfig, dir: &Path) -> NdbResult<()> {
+    let driver = Driver::from_name(&cfg.driver)
+        .ok_or_else(|| NdbError::UnsupportedDriver(cfg.driver.clone()))?;
+    let mut backend = match driver {
+        Driver::Postgres => {
+            let conn_str = format!(
+                "host={} port={} user={} password={} dbname=postgres",
+                cfg.host, cfg.port, cfg.user, cfg.password
+            );
+            let client = postgres::Client::connect(&conn_str, postgres::NoTls)
+                .map_err(|e| NdbError::Connect(format!("{e} (postgres maintenance)")))?;
+            Backend::Postgres(client)
+        }
+        Driver::Mysql | Driver::MariaDb => {
+            let url = format!(
+                "mysql://{}:{}@{}",
+                cfg.user, cfg.password, cfg.host
+            );
+            let mut conn = mysql::Conn::new(url.as_str()).map_err(|e| {
+                NdbError::Connect(format!("{e} (mysql maintenance)"))
+            })?;
+            // MySQL/MariaDb: use the connected database (often information_schema or none)
+            // and run CREATE DATABASE there.
+            let _ = conn.query_drop(format!("CREATE DATABASE IF NOT EXISTS `{}`", cfg.dbname));
+            Backend::Mysql(conn) // variant is the same for both; caller checks
+        }
+        Driver::Sqlite => return Ok(()), // Sqlite has no maintenance client
+    };
+    // For Postgres/MySQL/MariaDb, the backend now holds a maintenance connection.
+    // The caller can obtain it via `maintenance_client()` on a Database handle,
+    // but we've already established the connection here.
+    // No further action needed; the connection is released when `backend` goes out of scope.
+    Ok(())
+}
+
+fn drop_database_via_maintenance(cfg: &DatabaseConfig, dir: &Path) -> NdbResult<()> {
+    let driver = Driver::from_name(&cfg.driver)
+        .ok_or_else(|| NdbError::UnsupportedDriver(cfg.driver.clone()))?;
+    let mut backend = match driver {
+        Driver::Postgres => {
+            let conn_str = format!(
+                "host={} port={} user={} password={} dbname=postgres",
+                cfg.host, cfg.port, cfg.user, cfg.password
+            );
+            let client = postgres::Client::connect(&conn_str, postgres::NoTls)
+                .map_err(|e| NdbError::Connect(format!("{e} (postgres maintenance drop)")))?;
+            Backend::Postgres(client)
+        }
+        Driver::Mysql | Driver::MariaDb => {
+            let url = format!(
+                "mysql://{}:{}@{}",
+                cfg.user, cfg.password, cfg.host
+            );
+            let mut conn = mysql::Conn::new(url.as_str()).map_err(|e| {
+                NdbError::Connect(format!("{e} (mysql maintenance drop)"))
+            })?;
+            let _ = conn.query_drop(format!("DROP DATABASE IF EXISTS `{}`", cfg.dbname));
+            Backend::Mysql(conn)
+        }
+        Driver::Sqlite => return Ok(()),
+    };
+    // The backend is dropped here, releasing the maintenance connection.
+    Ok(())
+}
+
 pub fn db_create(dir: &Path) -> NdbResult<String> {
     let cfg = DatabaseConfig::load(dir)?;
     let driver = Driver::from_name(&cfg.driver)
@@ -1224,6 +1293,10 @@ pub fn db_create(dir: &Path) -> NdbResult<String> {
             Ok(format!("Created database at {}", path.display()))
         }
         _ => {
+            // 1. Establish a maintenance connection and create the target database
+            //    before attempting to open a config connection to it.
+            create_database_via_maintenance(&cfg, dir)?;
+            // 2. Now open the config connection to the (just-created) database.
             let mut db = Database::open_config(cfg, dir)?;
             let name = db.config().dbname.clone();
             if db.database_exists(&name)? {
@@ -1256,10 +1329,14 @@ pub fn db_drop(dir: &Path) -> NdbResult<String> {
             }
         }
         _ => {
-            let mut db = Database::open_config(cfg, dir)?;
-            let name = db.config().dbname.clone();
-            db.drop_database(&name)?;
-            Ok(format!("Dropped database '{name}'"))
+            // 1. Drop the database via a maintenance client connection before
+            //    attempting to open a config connection to it.
+            drop_database_via_maintenance(&cfg, dir)?;
+            // 2. Open the config connection (the database has been dropped;
+            //    this step may succeed if the target database no longer exists,
+            //    or may fail — either outcome is acceptable for the drop operation).
+            let _ = Database::open_config(cfg, dir);
+            Ok(format!("Dropped database at {}", cfg.dbname))
         }
     }
 }

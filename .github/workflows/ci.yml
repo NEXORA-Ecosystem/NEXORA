@@ -52,6 +52,63 @@ jobs:
       - run: cargo audit
         working-directory: compiler
 
+  test (ndb server integration):
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run NDDB server integration tests
+        run: cargo test --workspace --no-fail-fast -- ndb_server_integration_tests
+        working-directory: compiler
+      - name: Format check
+        run: cargo fmt --all -- --check
+        working-directory: compiler
+      - name: Clippy check
+        run: cargo clippy --all-targets -- -D warnings
+        working-directory: compiler
+      - name: Dependency audit
+        run: cargo audit --no-fetch
+        working-directory: compiler
+      - name: Release build
+        run: cargo build --release
+        working-directory: compiler
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: |
+          if [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
+            sudo apt-get update && sudo apt-get install -y postgresql mysql-server mariadb-server
+            sudo -u postgres psql -c "CREATE USER test_user WITH PASSWORD 'test_pass';" 2>/dev/null || true
+            sudo -u postgres createdb test_db 2>/dev/null || true
+            sudo service mysql start
+            MYSQL_ROOT_PASSWORD=test_pass mysql -u root -e "CREATE USER 'test_user'@'%' IDENTIFIED BY 'test_pass'; CREATE DATABASE test_db;" 2>/dev/null || true
+            mariadb -u root -p"test_pass" -e "CREATE USER 'test_user'@'%' IDENTIFIED BY 'test_pass'; CREATE DATABASE test_db;" 2>/dev/null || true
+          elif [[ "${{ matrix.os }}" == "windows-latest" ]]; then
+            choco install -y postgresql mysql mariadb 2>/dev/null || true
+            net start postgresql || true
+            net start mysql || true
+            mariadbd --user=root || true
+          elif [[ "${{ matrix.os }}" == "macos-latest" ]]; then
+            brew install postgresql mysql mariadb 2>/dev/null || true
+            pg_ctlcluster 16 main start 2>/dev/null || true
+            mysqld --user=$(whoami) --init-file=~/mysql_init.sql 2>/dev/null || true
+            mariadbd --user=$(whoami) --tmp-dir=/tmp 2>/dev/null || true
+          fi
+          sleep 30
+        working-directory: compiler
+      - run: cargo test --workspace --no-fail-fast -- ndb_server_integration_tests
+        working-directory: compiler
+        env:
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_pass
+          POSTGRES_DB: test_db
+          MYSQL_ROOT_PASSWORD: test_pass
+          MARIADB_ROOT_PASSWORD: test_pass
+
   build:
     runs-on: ubuntu-latest
     steps:
