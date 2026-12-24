@@ -58,12 +58,65 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
+    services:
+      postgres16:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_pass
+          POSTGRES_DB: test_db
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U test_user -d test_db"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      mysql8:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: test_pass
+          MYSQL_USER: test_user
+          MYSQL_PASSWORD: test_pass
+          MYSQL_DATABASE: test_db
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -u root -ptest_pass"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      mariadb11:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: test_pass
+          MARIADB_USER: test_user
+          MARIADB_PASSWORD: test_pass
+          MARIADB_DATABASE: test_db
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "mariadb-admin ping -u root -ptest_pass --socket=/var/run/mysqld/mysqld.sock"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Run NDDB server integration tests
-        run: cargo test --workspace --no-fail-fast -- ndb_server_integration_tests
+      # --no-fail-fast runs the whole suite even after a failure, so one run
+      # reports every broken test instead of only the first one.
+      - run: cargo test --workspace --no-fail-fast -- ndb_server_integration_tests
         working-directory: compiler
+        env:
+          CI: 'true'
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_pass
+          POSTGRES_DB: test_db
+          MYSQL_ROOT_PASSWORD: test_pass
+          MYSQL_USER: test_user
+          MYSQL_PASSWORD: test_pass
+          MYSQL_DATABASE: test_db
+          MARIADB_ROOT_PASSWORD: test_pass
+          MARIADB_USER: test_user
+          MARIADB_PASSWORD: test_pass
+          MARIADB_DATABASE: test_db
       - name: Format check
         run: cargo fmt --all -- --check
         working-directory: compiler
@@ -75,44 +128,4 @@ jobs:
         working-directory: compiler
       - name: Release build
         run: cargo build --release
-        working-directory: compiler
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-      - run: |
-          if [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
-            sudo apt-get update && sudo apt-get install -y postgresql mysql-server mariadb-server
-            sudo -u postgres psql -c "CREATE USER test_user WITH PASSWORD 'test_pass';" 2>/dev/null || true
-            sudo -u postgres createdb test_db 2>/dev/null || true
-            sudo service mysql start
-            MYSQL_ROOT_PASSWORD=test_pass mysql -u root -e "CREATE USER 'test_user'@'%' IDENTIFIED BY 'test_pass'; CREATE DATABASE test_db;" 2>/dev/null || true
-            mariadb -u root -p"test_pass" -e "CREATE USER 'test_user'@'%' IDENTIFIED BY 'test_pass'; CREATE DATABASE test_db;" 2>/dev/null || true
-          elif [[ "${{ matrix.os }}" == "windows-latest" ]]; then
-            choco install -y postgresql mysql mariadb 2>/dev/null || true
-            net start postgresql || true
-            net start mysql || true
-            mariadbd --user=root || true
-          elif [[ "${{ matrix.os }}" == "macos-latest" ]]; then
-            brew install postgresql mysql mariadb 2>/dev/null || true
-            pg_ctlcluster 16 main start 2>/dev/null || true
-            mysqld --user=$(whoami) --init-file=~/mysql_init.sql 2>/dev/null || true
-            mariadbd --user=$(whoami) --tmp-dir=/tmp 2>/dev/null || true
-          fi
-          sleep 30
-        working-directory: compiler
-      - run: cargo test --workspace --no-fail-fast -- ndb_server_integration_tests
-        working-directory: compiler
-        env:
-          POSTGRES_USER: test_user
-          POSTGRES_PASSWORD: test_pass
-          POSTGRES_DB: test_db
-          MYSQL_ROOT_PASSWORD: test_pass
-          MARIADB_ROOT_PASSWORD: test_pass
-
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release
         working-directory: compiler
