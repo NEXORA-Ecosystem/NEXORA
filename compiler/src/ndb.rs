@@ -1335,8 +1335,9 @@ pub fn db_drop(dir: &Path) -> NdbResult<String> {
             // 2. Open the config connection (the database has been dropped;
             //    this step may succeed if the target database no longer exists,
             //    or may fail — either outcome is acceptable for the drop operation).
+            let dbname = cfg.dbname.clone();
             let _ = Database::open_config(cfg, dir);
-            Ok(format!("Dropped database at {}", cfg.dbname))
+            Ok(format!("Dropped database at {}", dbname))
         }
     }
 }
