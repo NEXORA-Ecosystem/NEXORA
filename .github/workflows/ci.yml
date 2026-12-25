@@ -99,7 +99,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       # --no-fail-fast runs the whole suite even after a failure, so one run
       # reports every broken test instead of only the first one.
-      - run: cargo test --workspace --no-fail-fast -- ndb_server_integration_tests
+      - run: cargo test --test ndb_server_integration_tests -- --nocapture
         working-directory: compiler
         env:
           CI: 'true'
@@ -131,7 +131,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       # --no-fail-fast runs the whole suite even after a failure, so one run
       # reports every broken test instead of only the first one.
-      - run: cargo test --workspace --no-fail-fast -- ndb_server_integration_tests
+      - run: cargo test --test ndb_server_integration_tests -- --nocapture
         working-directory: compiler
         env:
           CI: 'true'
