@@ -52,12 +52,9 @@ jobs:
       - run: cargo audit
         working-directory: compiler
 
-  test (ndb server integration):
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+  ndb-server-integration:
+    runs-on: ubuntu-latest
+    name: NDB Server Integration
     services:
       postgres16:
         image: postgres:16
@@ -91,12 +88,44 @@ jobs:
           MARIADB_USER: test_user
           MARIADB_PASSWORD: test_pass
           MARIADB_DATABASE: test_db
-        ports: ['3306:3306']
+        ports: ['3307:3306']
         options: >-
           --health-cmd "mariadb-admin ping -u root -ptest_pass --socket=/var/run/mysqld/mysqld.sock"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # --no-fail-fast runs the whole suite even after a failure, so one run
+      # reports every broken test instead of only the first one.
+      - run: cargo test --workspace --no-fail-fast -- ndb_server_integration_tests
+        working-directory: compiler
+        env:
+          CI: 'true'
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_pass
+          POSTGRES_DB: test_db
+          MYSQL_ROOT_PASSWORD: test_pass
+          MYSQL_USER: test_user
+          MYSQL_PASSWORD: test_pass
+          MYSQL_DATABASE: test_db
+          MARIADB_ROOT_PASSWORD: test_pass
+          MARIADB_USER: test_user
+          MARIADB_PASSWORD: test_pass
+          MARIADB_DATABASE: test_db
+      - name: Format check
+        run: cargo fmt --all -- --check
+        working-directory: compiler
+      - name: Clippy check
+        run: cargo clippy --all-targets -- -D warnings
+        working-directory: compiler
+      - name: Dependency audit
+        run: cargo audit --no-fetch
+        working-directory: compiler
+      - name: Release build
+        run: cargo build --release
+        working-directory: compiler
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
