@@ -37,6 +37,7 @@
 
 use nxl_compiler::ndb::{self, Driver};
 use std::time::Duration;
+mod ndb_server_helpers;
 
 /// Configuration for a server connection test.
 struct ServerConfig {
@@ -73,7 +74,7 @@ fn pg_open_then_close() {
         eprintln!("pg_open_then_close: skipped; integration tests require CI with PostgreSQL 16 service container");
         return;
     }
-    use crate::pg_open_then_close__helper;
+    use crate::ndb_server_helpers::pg_open_then_close__helper;
     pg_open_then_close__helper(Driver::Postgres);
 }
 
@@ -87,7 +88,7 @@ fn mysql_open_then_close() {
         eprintln!("mysql_open_then_close: skipped; integration tests require CI with MySQL 8 service container");
         return;
     }
-    use crate::mysql_open_then_close__helper;
+    use crate::ndb_server_helpers::mysql_open_then_close__helper;
     mysql_open_then_close__helper(Driver::Mysql);
 }
 
@@ -101,7 +102,7 @@ fn mariadb_open_then_close() {
         eprintln!("mariadb_open_then_close: skipped; integration tests require CI with MariaDB 11 service container");
         return;
     }
-    use crate::mariadb_open_then_close__helper;
+    use crate::ndb_server_helpers::mariadb_open_then_close__helper;
     mariadb_open_then_close__helper(Driver::MariaDb);
 }
 
@@ -119,7 +120,7 @@ fn pg_crud_injection_resistance() {
         eprintln!("pg_crud_injection_resistance: skipped; integration tests require CI with PostgreSQL 16 service container");
         return;
     }
-    use crate::pg_crud_injection_resistance__helper;
+    use crate::ndb_server_helpers::pg_crud_injection_resistance__helper;
     pg_crud_injection_resistance__helper(Driver::Postgres);
 }
 
@@ -132,7 +133,7 @@ fn mysql_crud_injection_resistance() {
         eprintln!("mysql_crud_injection_resistance: skipped; integration tests require CI with MySQL 8 service container");
         return;
     }
-    use crate::mysql_crud_injection_resistance__helper;
+    use crate::ndb_server_helpers::mysql_crud_injection_resistance__helper;
     mysql_crud_injection_resistance__helper(Driver::Mysql);
 
 
@@ -144,7 +145,7 @@ fn mariadb_crud_injection_resistance() {
         eprintln!("mariadb_crud_injection_resistance: skipped; integration tests require CI with MariaDB 11 service container");
         return;
     }
-    use crate::mariadb_crud_injection_resistance__helper;
+    use crate::ndb_server_helpers::mariadb_crud_injection_resistance__helper;
     mariadb_crud_injection_resistance__helper(Driver::MariaDb);
 }
 
@@ -158,7 +159,7 @@ fn pg_select_with_params() {
         eprintln!("pg_select_with_params: skipped; integration tests require CI with PostgreSQL 16 service container");
         return;
     }
-    use crate::pg_select_with_params__helper;
+    use crate::ndb_server_helpers::pg_select_with_params__helper;
     pg_select_with_params__helper(Driver::Postgres);
 }
 
@@ -171,7 +172,7 @@ fn mysql_select_with_params() {
         eprintln!("mysql_select_with_params: skipped; integration tests require CI with MySQL 8 service container");
         return;
     }
-    use crate::mysql_select_with_params__helper;
+    use crate::ndb_server_helpers::mysql_select_with_params__helper;
     mysql_select_with_params__helper(Driver::Mysql);
 
 
@@ -183,7 +184,7 @@ fn mariadb_select_with_params() {
         eprintln!("mariadb_select_with_params: skipped; integration tests require CI with MariaDB 11 service container");
         return;
     }
-    use crate::mariadb_select_with_params__helper;
+    use crate::ndb_server_helpers::mariadb_select_with_params__helper;
     mariadb_select_with_params__helper(Driver::MariaDb);
 }
 
@@ -197,7 +198,7 @@ fn pg_insert_update_delete() {
         eprintln!("pg_insert_update_delete: skipped; integration tests require CI with PostgreSQL 16 service container");
         return;
     }
-    use crate::pg_insert_update_delete__helper;
+    use crate::ndb_server_helpers::pg_insert_update_delete__helper;
     pg_insert_update_delete__helper(Driver::Postgres);
 }
 
@@ -210,7 +211,7 @@ fn mysql_insert_update_delete() {
         eprintln!("mysql_insert_update_delete: skipped; integration tests require CI with MySQL 8 service container");
         return;
     }
-    use crate::mysql_insert_update_delete__helper;
+    use crate::ndb_server_helpers::mysql_insert_update_delete__helper;
     mysql_insert_update_delete__helper(Driver::Mysql);
 
 
@@ -222,7 +223,7 @@ fn mariadb_insert_update_delete() {
         eprintln!("mariadb_insert_update_delete: skipped; integration tests require CI with MariaDB 11 service container");
         return;
     }
-    use crate::mariadb_insert_update_delete__helper;
+    use crate::ndb_server_helpers::mariadb_insert_update_delete__helper;
     mariadb_insert_update_delete__helper(Driver::MariaDb);
 }
 
@@ -240,7 +241,7 @@ fn pg_run_seeders() {
         eprintln!("pg_run_seeders: skipped; integration tests require CI with PostgreSQL 16 service container");
         return;
     }
-    use crate::pg_run_seeders__helper;
+    use crate::ndb_server_helpers::pg_run_seeders__helper;
     pg_run_seeders__helper(Driver::Postgres);
 }
 
@@ -253,7 +254,7 @@ fn mysql_run_seeders() {
         eprintln!("mysql_run_seeders: skipped; integration tests require CI with MySQL 8 service container");
         return;
     }
-    use crate::mysql_run_seeders__helper;
+    use crate::ndb_server_helpers::mysql_run_seeders__helper;
     mysql_run_seeders__helper(Driver::Mysql);
 
 
@@ -265,7 +266,7 @@ fn mariadb_run_seeders() {
         eprintln!("mariadb_run_seeders: skipped; integration tests require CI with MariaDB 11 service container");
         return;
     }
-    use crate::mariadb_run_seeders__helper;
+    use crate::ndb_server_helpers::mariadb_run_seeders__helper;
     mariadb_run_seeders__helper(Driver::MariaDb);
 }
 
@@ -279,7 +280,7 @@ fn pg_run_factory() {
         eprintln!("pg_run_factory: skipped; integration tests require CI with PostgreSQL 16 service container");
         return;
     }
-    use crate::pg_run_factory__helper;
+    use crate::ndb_server_helpers::pg_run_factory__helper;
     pg_run_factory__helper(Driver::Postgres);
 
 
@@ -291,7 +292,7 @@ fn mysql_run_factory() {
         eprintln!("mysql_run_factory: skipped; integration tests require CI with MySQL 8 service container");
         return;
     }
-    use crate::mysql_run_factory__helper;
+    use crate::ndb_server_helpers::mysql_run_factory__helper;
     mysql_run_factory__helper(Driver::Mysql);
 
 
@@ -303,7 +304,7 @@ fn mariadb_run_factory() {
         eprintln!("mariadb_run_factory: skipped; integration tests require CI with MariaDB 11 service container");
         return;
     }
-    use crate::mariadb_run_factory__helper;
+    use crate::ndb_server_helpers::mariadb_run_factory__helper;
     mariadb_run_factory__helper(Driver::MariaDb);
 }
 
@@ -321,7 +322,7 @@ fn pg_transaction_roundtrip() {
         eprintln!("pg_transaction_roundtrip: skipped; integration tests require CI with PostgreSQL 16 service container");
         return;
     }
-    use crate::pg_transaction_roundtrip__helper;
+    use crate::ndb_server_helpers::pg_transaction_roundtrip__helper;
     pg_transaction_roundtrip__helper(Driver::Postgres);
 }
 
@@ -334,7 +335,7 @@ fn mysql_transaction_roundtrip() {
         eprintln!("mysql_transaction_roundtrip: skipped; integration tests require CI with MySQL 8 service container");
         return;
     }
-    use crate::mysql_transaction_roundtrip__helper;
+    use crate::ndb_server_helpers::mysql_transaction_roundtrip__helper;
     mysql_transaction_roundtrip__helper(Driver::Mysql);
 
 
@@ -346,7 +347,7 @@ fn mariadb_transaction_roundtrip() {
         eprintln!("mariadb_transaction_roundtrip: skipped; integration tests require CI with MariaDB 11 service container");
         return;
     }
-    use crate::mariadb_transaction_roundtrip__helper;
+    use crate::ndb_server_helpers::mariadb_transaction_roundtrip__helper;
     mariadb_transaction_roundtrip__helper(Driver::MariaDb);
 }
 
@@ -372,7 +373,7 @@ fn pg_std_db_script() {
         eprintln!("pg_std_db_script: skipped; integration tests require CI with PostgreSQL 16 service container");
         return;
     }
-    use crate::pg_std_db_script__helper;
+    use crate::ndb_server_helpers::pg_std_db_script__helper;
     pg_std_db_script__helper(Driver::Postgres);
 }
 
@@ -385,7 +386,7 @@ fn mysql_std_db_script() {
         eprintln!("mysql_std_db_script: skipped; integration tests require CI with MySQL 8 service container");
         return;
     }
-    use crate::mysql_std_db_script__helper;
+    use crate::ndb_server_helpers::mysql_std_db_script__helper;
     mysql_std_db_script__helper(Driver::Mysql);
 
 
@@ -397,7 +398,7 @@ fn mariadb_std_db_script() {
         eprintln!("mariadb_std_db_script: skipped; integration tests require CI with MariaDB 11 service container");
         return;
     }
-    use crate::mariadb_std_db_script__helper;
+    use crate::ndb_server_helpers::mariadb_std_db_script__helper;
     mariadb_std_db_script__helper(Driver::MariaDb);
 }
 
@@ -415,7 +416,7 @@ fn pg_row_decoding_types() {
         eprintln!("pg_row_decoding_types: skipped; integration tests require CI with PostgreSQL 16 service container");
         return;
     }
-    use crate::pg_row_decoding_types__helper;
+    use crate::ndb_server_helpers::pg_row_decoding_types__helper;
     pg_row_decoding_types__helper(Driver::Postgres);
 
 
@@ -427,7 +428,7 @@ fn mysql_row_decoding_types() {
         eprintln!("mysql_row_decoding_types: skipped; integration tests require CI with MySQL 8 service container");
         return;
     }
-    use crate::mysql_row_decoding_types__helper;
+    use crate::ndb_server_helpers::mysql_row_decoding_types__helper;
     mysql_row_decoding_types__helper(Driver::Mysql);
 
 
@@ -439,7 +440,7 @@ fn mariadb_row_decoding_types() {
         eprintln!("mariadb_row_decoding_types: skipped; integration tests require CI with MariaDB 11 service container");
         return;
     }
-    use crate::mariadb_row_decoding_types__helper;
+    use crate::ndb_server_helpers::mariadb_row_decoding_types__helper;
     mariadb_row_decoding_types__helper(Driver::MariaDb);
 }
 
@@ -488,4 +489,4 @@ fn pool_health_check_on_release() {
 // service containers with appropriate health checks and test credentials
 // stored as GitHub Actions secrets.
 
-// End of `ndb_server_integration_tests.rs`
+// End of ndb_server_integration_tests.rs
