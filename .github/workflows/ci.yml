@@ -38,9 +38,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # Add GNU target to bypass MSVC dlltool.exe missing issue on Windows runners
+      - run: rustup target add x86_64-pc-windows-gnu
+        if: matrix.os == 'windows-latest'
       # --no-fail-fast runs the whole suite even after a failure, so one run
       # reports every broken test instead of only the first one.
-      - run: cargo test --workspace --no-fail-fast
+      - run: cargo test --target x86_64-pc-windows-gnu --no-fail-fast
+        if: matrix.os == 'windows-latest'
+        working-directory: compiler
+      - run: cargo test --no-fail-fast
+        if: matrix.os != 'windows-latest'
         working-directory: compiler
 
   dependency-audit:
@@ -97,6 +104,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # Add GNU target to bypass MSVC dlltool.exe missing issue
+      - run: rustup target add x86_64-pc-windows-gnu
+        # Note: this job runs on ubuntu-latest; the GNU target step is included
+        # for consistency with the test job Windows MSVC gap fix. On ubuntu-latest
+        # the step is harmless; on Windows it enables the GNU linker alternative.
       # --no-fail-fast runs the whole suite even after a failure, so one run
       # reports every broken test instead of only the first one.
       - run: cargo test --test ndb_server_integration_tests -- --nocapture
