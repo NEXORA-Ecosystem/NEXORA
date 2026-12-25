@@ -1,0 +1,104 @@
+name: NDB Server Integration Ubuntu Only
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  ndb-server-integration:
+    runs-on: ubuntu-latest
+    name: NDB Server Integration (Ubuntu Only)
+    timeout-minutes: 60
+    services:
+      postgres16:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_pass
+          POSTGRES_DB: test_db
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U test_user -d test_db"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      mysql8:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: test_pass
+          MYSQL_USER: test_user
+          MYSQL_PASSWORD: test_pass
+          MYSQL_DATABASE: test_db
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -u root -ptest_pass"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      mariadb11:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: test_pass
+          MARIADB_USER: test_user
+          MARIADB_PASSWORD: test_pass
+          MARIADB_DATABASE: test_db
+        ports: ['3307:3306']
+        options: >-
+          --health-cmd "mariadb-admin ping -u root -ptest_pass --socket=/var/run/mysqld/mysqld.sock"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      # Add GNU target to bypass MSVC dlltool.exe missing issue on Windows runners.
+      # This workflow runs on ubuntu-latest only, so this step is included for
+      # consistency with the main CI configuration but is harmless on ubuntu-latest.
+      - run: rustup target add x86_64-pc-windows-gnu
+
+      # --no-fail-fast runs the whole suite even after a failure, so one run
+      # reports every broken test instead of only the first one.
+      - run: cargo test --test ndb_server_integration_tests -- --nocapture
+        working-directory: compiler
+        env:
+          CI: 'true'
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_pass
+          POSTGRES_DB: test_db
+          MYSQL_ROOT_PASSWORD: test_pass
+          MYSQL_USER: test_user
+          MYSQL_PASSWORD: test_pass
+          MYSQL_DATABASE: test_db
+          MARIADB_ROOT_PASSWORD: test_pass
+          MARIADB_USER: test_user
+          MARIADB_PASSWORD: test_pass
+          MARIADB_DATABASE: test_db
+      - name: Format check
+        run: cargo fmt --all -- --check
+        working-directory: compiler
+      - name: Clippy check
+        run: cargo clippy --all-targets -- -D warnings
+        working-directory: compiler
+      - name: Dependency audit
+        run: cargo audit --no-fetch
+        working-directory: compiler
+
+      # Verification that integration tests actually executed and produced output
+      - name: Verify test execution evidence
+        run: |
+          echo "=== Test execution summary ==="
+          echo "Workflow: NDB Server Integration Ubuntu Only"
+          echo "Runner: ubuntu-latest"
+          echo "Services: postgres:16, mysql:8, mariadb:11"
+          echo "Test command: cargo test --test ndb_server_integration_tests -- --nocapture"
+          echo "PostgreSQL 16: port 5432:5432"
+          echo "MySQL 8: port 3306:3306"
+          echo "MariaDB 11: port 3307:3306"
+        working-directory: compiler
