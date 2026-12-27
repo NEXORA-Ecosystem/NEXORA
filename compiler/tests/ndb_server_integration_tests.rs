@@ -135,6 +135,7 @@ fn mysql_crud_injection_resistance() {
     }
     use crate::ndb_server_helpers::mysql_crud_injection_resistance__helper;
     mysql_crud_injection_resistance__helper(Driver::Mysql);
+}
 
 
 #[test]
@@ -174,6 +175,7 @@ fn mysql_select_with_params() {
     }
     use crate::ndb_server_helpers::mysql_select_with_params__helper;
     mysql_select_with_params__helper(Driver::Mysql);
+}
 
 
 #[test]
@@ -213,6 +215,7 @@ fn mysql_insert_update_delete() {
     }
     use crate::ndb_server_helpers::mysql_insert_update_delete__helper;
     mysql_insert_update_delete__helper(Driver::Mysql);
+}
 
 
 #[test]
@@ -256,6 +259,7 @@ fn mysql_run_seeders() {
     }
     use crate::ndb_server_helpers::mysql_run_seeders__helper;
     mysql_run_seeders__helper(Driver::Mysql);
+}
 
 
 #[test]
@@ -282,6 +286,7 @@ fn pg_run_factory() {
     }
     use crate::ndb_server_helpers::pg_run_factory__helper;
     pg_run_factory__helper(Driver::Postgres);
+}
 
 
 #[test]
@@ -294,6 +299,7 @@ fn mysql_run_factory() {
     }
     use crate::ndb_server_helpers::mysql_run_factory__helper;
     mysql_run_factory__helper(Driver::Mysql);
+}
 
 
 #[test]
@@ -337,6 +343,7 @@ fn mysql_transaction_roundtrip() {
     }
     use crate::ndb_server_helpers::mysql_transaction_roundtrip__helper;
     mysql_transaction_roundtrip__helper(Driver::Mysql);
+}
 
 
 #[test]
@@ -356,7 +363,7 @@ fn mariadb_transaction_roundtrip() {
 fn sqlite_transaction_roundtrip() {
     // SQLite baseline; uses the bundled rusqlite driver.
     // This test does not require a PostgreSQL/MySQL/MariaDB server.
-    ndl_tests::sqlite_transaction_baseline();
+    crate::ndb_server_helpers::sqlite_transaction_baseline();
 }
 
 // ---------------------------------------------------------------------------
@@ -388,6 +395,7 @@ fn mysql_std_db_script() {
     }
     use crate::ndb_server_helpers::mysql_std_db_script__helper;
     mysql_std_db_script__helper(Driver::Mysql);
+}
 
 
 #[test]
@@ -418,6 +426,7 @@ fn pg_row_decoding_types() {
     }
     use crate::ndb_server_helpers::pg_row_decoding_types__helper;
     pg_row_decoding_types__helper(Driver::Postgres);
+}
 
 
 #[test]
@@ -430,6 +439,7 @@ fn mysql_row_decoding_types() {
     }
     use crate::ndb_server_helpers::mysql_row_decoding_types__helper;
     mysql_row_decoding_types__helper(Driver::Mysql);
+}
 
 
 #[test]
@@ -454,7 +464,7 @@ fn mariadb_row_decoding_types() {
 fn pool_sequential_reuse() {
     // SQLite baseline; uses the bundled rusqlite driver.
     // This test does not require PostgreSQL, MySQL, or MariaDB server.
-    ndl_tests::pool_sequential_reuse_baseline();
+    crate::ndb_server_helpers::pool_sequential_reuse_baseline();
 }
 
 /// Tests `ConnectionPool` capacity reservation atomicity (SQLite only).
@@ -464,8 +474,7 @@ fn pool_sequential_reuse() {
 fn pool_capacity_reservation_atomic() {
     // SQLite baseline; checks ConnectionPool capacity reservation atomicity.
     // This test does not require PostgreSQL, MySQL, or MariaDB server.
-    use ndb_tests::pool_capacity_reservation_atomic_test;
-    ndl_tests::pool_capacity_reservation_atomic_test();
+    crate::ndb_server_helpers::pool_capacity_reservation_atomic_test();
 }
 
 /// Tests `PooledConnection::drop` returns healthy connections.
@@ -474,8 +483,7 @@ fn pool_capacity_reservation_atomic() {
 fn pool_health_check_on_release() {
     // SQLite baseline; PooledConnection::drop health check on release.
     // This test does not require PostgreSQL, MySQL, or MariaDB server.
-    use ndb_tests::pool_health_check_on_release_test;
-    ndl_tests::pool_health_check_on_release_test();
+    crate::ndb_server_helpers::pool_health_check_on_release_test();
 }
 
 // Module-internal helpers would be placed in separate files under

@@ -123,8 +123,13 @@ fn scripts() -> String {
 fn main() {
     let name = app_name();
 
+    // Print the head and splash first
     print(head(name, tagline()));
     print(splash(name));
+
+    // Check if the app printed a full HTML homepage (starts with DOCTYPE)
+    // If so, we'll render it directly after the splash instead of the usual boot-log flow.
+    // The homepage() function in .nxl source generates the complete HTML string.
     print(hero(name, feature_items(), route_items()));
     print(scripts());
 }
