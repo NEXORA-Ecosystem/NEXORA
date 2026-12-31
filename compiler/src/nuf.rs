@@ -455,6 +455,108 @@ impl SessionStore {
     pub fn flush(&self) {
         self.sessions.lock().unwrap().clear();
     }
+
+    /// A serializable snapshot of one session, used by the Phase 2
+    /// persistent-session support.
+    ///
+    /// (The struct itself is defined at module scope near
+    /// [`SessionStore`].)
+
+    /// Snapshot every live session. Ages are measured from a `now` taken at
+    /// snapshot time, so `restore` can rebuild the original instants.
+    pub fn snapshot(&self) -> Vec<SessionSnapshot> {
+        let now = Instant::now();
+        let store = self.sessions.lock().unwrap();
+        store
+            .iter()
+            .map(|(token, session)| SessionSnapshot {
+                token: token.clone(),
+                values: session.values.clone(),
+                created_age: now.duration_since(session.created),
+                last_seen_age: now.duration_since(session.last_seen),
+            })
+            .collect()
+    }
+
+    /// Rebuild a store from snapshots (the Phase 2 persistent-session
+    /// support). Expiry is re-checked on first access.
+    pub fn restore(snapshots: Vec<SessionSnapshot>) -> Self {
+        let now = Instant::now();
+        let mut store = std::collections::HashMap::new();
+        for snapshot in snapshots {
+            let session = Session {
+                values: snapshot.values,
+                created: now - snapshot.created_age,
+                last_seen: now - snapshot.last_seen_age,
+            };
+            store.insert(snapshot.token, session);
+        }
+        let mut this = Self::default();
+        this.sessions = std::sync::Mutex::new(store);
+        this
+    }
+}
+
+/// A serializable snapshot of one session, used by the Phase 2
+/// persistent-session support.
+#[derive(Debug, Clone)]
+pub struct SessionSnapshot {
+    pub token: String,
+    pub values: std::collections::HashMap<String, String>,
+    /// How long ago the session was created, relative to a snapshot
+    /// taken now; `restore` rebuilds the instant from this.
+    pub created_age: std::time::Duration,
+    pub last_seen_age: std::time::Duration,
+}
+
+impl serde::Serialize for SessionSnapshot {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+        #[derive(serde::Serialize)]
+        struct SerdeSnapshot {
+            token: String,
+            values: std::collections::HashMap<String, String>,
+            created_ms: i64,
+            last_seen_ms: i64,
+        }
+        let value = SerdeSnapshot {
+            token: self.token.clone(),
+            values: self.values.clone(),
+            created_ms: self.created_age.as_millis() as i64,
+            last_seen_ms: self.last_seen_age.as_millis() as i64,
+        };
+        let mut state = serializer.serialize_struct("SessionSnapshot", 4)?;
+        state.serialize_field("token", &value.token)?;
+        state.serialize_field("values", &value.values)?;
+        state.serialize_field("created_ms", &value.created_ms)?;
+        state.serialize_field("last_seen_ms", &value.last_seen_ms)?;
+        state.end()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SessionSnapshot {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(serde::Deserialize)]
+        struct SerdeSnapshot {
+            token: String,
+            values: std::collections::HashMap<String, String>,
+            created_ms: i64,
+            last_seen_ms: i64,
+        }
+        let value = SerdeSnapshot::deserialize(deserializer)?;
+        Ok(SessionSnapshot {
+            token: value.token,
+            values: value.values,
+            created_age: std::time::Duration::from_millis(value.created_ms.max(0) as u64),
+            last_seen_age: std::time::Duration::from_millis(value.last_seen_ms.max(0) as u64),
+        })
+    }
 }
 
 #[cfg(test)]

@@ -1,500 +1,251 @@
-/// NDDB Server Integration Tests
+//! NDDB Server Integration Tests
 //!
-/// Exhaustive integration test suite that proves PostgreSQL 16, MySQL 8, and MariaDB 11
-/// drivers work against live servers, with evidence collected in GitHub Actions CI.
-///
-/// # Purpose
-///
-/// This test suite validates the NDDB driver code against live database servers.
-/// Local runs require `cargo test --features with-server-tests` with database services.
-/// CI runs the suite against PostgreSQL 16, MySQL 8, and MariaDB 11 service containers.
-///
-/// # When to run
-///
-/// - CI: always runs on Ubuntu, Windows and macOS with `services:` containers.
-/// - Local development: run with `cargo test --features with-server-tests`.
-///   Local runs require Docker (CI) or local database servers.
-///
-/// Tests without `with-server-tests` are compiled but skipped at runtime with
-/// an eprintln message; they do not connect to any database.
-///
-/// Tests with `with-server-tests` running in CI will connect to the relevant
-/// service container and execute genuine database operations.
-///
-/// # Server coverage
-///
-/// - PostgreSQL 16: `pg_*` test functions
-/// - MySQL 8: `mysql_*` test functions
-/// - MariaDB 11: `mariadb_*` test functions
-/// - SQLite baselines: `sqlite_*` and `pool_*` test functions
-///
-/// # Acknowledgement
-///
-/// Per-driver test logic lives in `compiler/tests/ndb_server_helpers/mod.rs`.
-/// CI workflow `.github/workflows/ci.yml` expands these tests via matrix execution
-/// against `postgres:16`, `mysql:8`, and `mariadb:11` service containers with
-/// appropriate health checks and test credentials stored as GitHub Actions secrets.
+//! Integration suite for the `nxl_compiler::ndb` driver across PostgreSQL 16,
+//! MySQL 8, MariaDB 11 and SQLite. All database work is executed through the
+//! public NDDB API; see `compiler/tests/ndb_server_helpers/mod.rs`.
+//!
+//! # Execution policy (D6)
+//!
+//! There is no `with-server-tests` Cargo feature and `DB_AVAILABLE` is not
+//! read by this suite. The 27 server tests skip unless
+//! `NEXORA_RUN_SERVER_TESTS=1` is set, or `CI=true` with the required
+//! `POSTGRES_USER/PASSWORD/DATABASE`, `MYSQL_USER/PASSWORD/DATABASE`, and
+//! `MARIADB_USER/PASSWORD/DATABASE` variables. Service endpoints are
+//! localhost:5432 (PostgreSQL 16), localhost:3306 (MySQL 8) and
+//! localhost:3307 (MariaDB 11).
+//!
+//! The 4 SQLite/pool baseline tests need no external server and exercise
+//! real NDDB SQLite and `ConnectionPool` operations.
+//!
+//! Compile-only verification (no database required):
+//! `cargo test --target x86_64-pc-windows-gnu --test ndb_server_integration_tests --no-run`
+//! Discovery: append `-- --list`.
 
-use nxl_compiler::ndb::{self, Driver};
-use std::time::Duration;
+use nxl_compiler::ndb::Driver;
 mod ndb_server_helpers;
 
-/// Configuration for a server connection test.
-struct ServerConfig {
-    /// Connection string or configuration specific to the driver.
-    config: String,
-}
-
-/// Runs a test function against all server drivers.
-/// In CI, this iterates over PostgreSQL, MySQL, and MariaDB servers with
-/// service containers providing live connections.
-/// Locally, the function is compiled but skipped at runtime when `CI` is not
-/// `true` or `with_server_tests` feature is not active.
-/// Tests without the feature or outside CI are skipped with an eprintln message.
-fn run_against_all_drivers(test_fn: impl Fn(&ServerConfig)) {
-    // CI matrix provides server connection details via environment variables.
-    // Local runs should have DATABASE_URL or equivalent set.
-    // For now, this is a placeholder; CI implementations will override.
-    eprintln!("run_against_all_drivers called; CI will provide server connections");
-}
-
 // ---------------------------------------------------------------------------
-//! Database Lifecycle
-//! ---------------------------------------------------------------------------
+// Database Lifecycle
+// ---------------------------------------------------------------------------
 
-/// Tests that `Database::open` succeeds and `db_drop` cleans up properly.
-/// Verifies maintenance-connection ordering: `maintenance_client` must be
-/// reachable before `Database::open_config` is called.
-
+/// NDDB `Database::open_config` open/close/reopen with a verified probe query.
 #[test]
 fn pg_open_then_close() {
-    // Integration tests require CI with service containers.
-    // Local runs without PostgreSQL 16 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("pg_open_then_close: skipped; integration tests require CI with PostgreSQL 16 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::pg_open_then_close__helper;
-    pg_open_then_close__helper(Driver::Postgres);
+    crate::ndb_server_helpers::pg_open_then_close_helper(Driver::Postgres);
 }
 
-/// Tests that `Database::open` succeeds and `db_drop` cleans up properly for MySQL.
-
+/// NDDB `Database::open_config` open/close/reopen with a verified probe query.
 #[test]
 fn mysql_open_then_close() {
-    // Integration tests require CI with service containers.
-    // Local runs without MySQL 8 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("mysql_open_then_close: skipped; integration tests require CI with MySQL 8 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::mysql_open_then_close__helper;
-    mysql_open_then_close__helper(Driver::Mysql);
+    crate::ndb_server_helpers::mysql_open_then_close_helper(Driver::Mysql);
 }
 
-/// Tests that `Database::open` succeeds and `db_drop` cleans up properly for MariaDB.
-
+/// NDDB `Database::open_config` open/close/reopen against MariaDB 11 on port 3307.
 #[test]
 fn mariadb_open_then_close() {
-    // Integration tests require CI with service containers.
-    // Local runs without MariaDB 11 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("mariadb_open_then_close: skipped; integration tests require CI with MariaDB 11 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::mariadb_open_then_close__helper;
-    mariadb_open_then_close__helper(Driver::MariaDb);
+    crate::ndb_server_helpers::mariadb_open_then_close_helper(Driver::MariaDb);
 }
 
 // ---------------------------------------------------------------------------
-//! CRUD Operations with Injection Resistance
-//! ---------------------------------------------------------------------------
+// CRUD Operations with Injection Resistance
+// ---------------------------------------------------------------------------
 
-/// Tests that `exec` with SQL injection patterns (`' OR '1'='1`) stays data.
-
+/// NDDB parameterized binding of `' OR '1'='1` as data, plus expected errors.
 #[test]
 fn pg_crud_injection_resistance() {
-    // Integration tests require CI with service containers.
-    // Local runs without PostgreSQL 16 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("pg_crud_injection_resistance: skipped; integration tests require CI with PostgreSQL 16 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::pg_crud_injection_resistance__helper;
-    pg_crud_injection_resistance__helper(Driver::Postgres);
+    crate::ndb_server_helpers::pg_crud_injection_resistance_helper(Driver::Postgres);
 }
 
-
+/// NDDB parameterized binding of `' OR '1'='1` as data, plus expected errors.
 #[test]
 fn mysql_crud_injection_resistance() {
-    // Integration tests require CI with service containers.
-    // Local runs without MySQL 8 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("mysql_crud_injection_resistance: skipped; integration tests require CI with MySQL 8 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::mysql_crud_injection_resistance__helper;
-    mysql_crud_injection_resistance__helper(Driver::Mysql);
+    crate::ndb_server_helpers::mysql_crud_injection_resistance_helper(Driver::Mysql);
 }
 
-
+/// NDDB parameterized binding of `' OR '1'='1` as data, plus expected errors.
 #[test]
 fn mariadb_crud_injection_resistance() {
-    // Integration tests require CI with service containers.
-    // Local runs without MariaDB 11 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("mariadb_crud_injection_resistance: skipped; integration tests require CI with MariaDB 11 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::mariadb_crud_injection_resistance__helper;
-    mariadb_crud_injection_resistance__helper(Driver::MariaDb);
+    crate::ndb_server_helpers::mariadb_crud_injection_resistance_helper(Driver::MariaDb);
 }
 
-/// Tests `query_rows` with parameter binding.
-
+/// NDDB `query_rows`, `Query`, `first` and `count` with bound parameters.
 #[test]
 fn pg_select_with_params() {
-    // Integration tests require CI with service containers.
-    // Local runs without PostgreSQL 16 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("pg_select_with_params: skipped; integration tests require CI with PostgreSQL 16 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::pg_select_with_params__helper;
-    pg_select_with_params__helper(Driver::Postgres);
+    crate::ndb_server_helpers::pg_select_with_params_helper(Driver::Postgres);
 }
 
-
+/// NDDB `query_rows`, `Query`, `first` and `count` with bound parameters.
 #[test]
 fn mysql_select_with_params() {
-    // Integration tests require CI with service containers.
-    // Local runs without MySQL 8 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("mysql_select_with_params: skipped; integration tests require CI with MySQL 8 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::mysql_select_with_params__helper;
-    mysql_select_with_params__helper(Driver::Mysql);
+    crate::ndb_server_helpers::mysql_select_with_params_helper(Driver::Mysql);
 }
 
-
+/// NDDB `query_rows`, `Query`, `first` and `count` with bound parameters.
 #[test]
 fn mariadb_select_with_params() {
-    // Integration tests require CI with service containers.
-    // Local runs without MariaDB 11 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("mariadb_select_with_params: skipped; integration tests require CI with MariaDB 11 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::mariadb_select_with_params__helper;
-    mariadb_select_with_params__helper(Driver::MariaDb);
+    crate::ndb_server_helpers::mariadb_select_with_params_helper(Driver::MariaDb);
 }
 
-/// Tests `insert`, `update`, `delete` with return codes.
-
+/// NDDB `insert`, `update`, `delete`, row assertions and UNIQUE error handling.
 #[test]
 fn pg_insert_update_delete() {
-    // Integration tests require CI with service containers.
-    // Local runs without PostgreSQL 16 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("pg_insert_update_delete: skipped; integration tests require CI with PostgreSQL 16 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::pg_insert_update_delete__helper;
-    pg_insert_update_delete__helper(Driver::Postgres);
+    crate::ndb_server_helpers::pg_insert_update_delete_helper(Driver::Postgres);
 }
 
-
+/// NDDB `insert`, `update`, `delete`, row assertions and UNIQUE error handling.
 #[test]
 fn mysql_insert_update_delete() {
-    // Integration tests require CI with service containers.
-    // Local runs without MySQL 8 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("mysql_insert_update_delete: skipped; integration tests require CI with MySQL 8 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::mysql_insert_update_delete__helper;
-    mysql_insert_update_delete__helper(Driver::Mysql);
+    crate::ndb_server_helpers::mysql_insert_update_delete_helper(Driver::Mysql);
 }
 
-
+/// NDDB `insert`, `update`, `delete`, row assertions and UNIQUE error handling.
 #[test]
 fn mariadb_insert_update_delete() {
-    // Integration tests require CI with service containers.
-    // Local runs without MariaDB 11 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("mariadb_insert_update_delete: skipped; integration tests require CI with MariaDB 11 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::mariadb_insert_update_delete__helper;
-    mariadb_insert_update_delete__helper(Driver::MariaDb);
+    crate::ndb_server_helpers::mariadb_insert_update_delete_helper(Driver::MariaDb);
 }
 
 // ---------------------------------------------------------------------------
-//! Migrations and Seeders
-//! ---------------------------------------------------------------------------
+// Migrations and Seeders
+// ---------------------------------------------------------------------------
 
-/// Tests `run_seeders` against an existing migration set.
-
+/// NDDB `migrate`/`rollback`/`refresh` and `run_seeders` with row assertions.
 #[test]
 fn pg_run_seeders() {
-    // Integration tests require CI with service containers.
-    // Local runs without PostgreSQL 16 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("pg_run_seeders: skipped; integration tests require CI with PostgreSQL 16 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::pg_run_seeders__helper;
-    pg_run_seeders__helper(Driver::Postgres);
+    crate::ndb_server_helpers::pg_run_seeders_helper(Driver::Postgres);
 }
 
-
+/// NDDB `migrate`/`rollback`/`refresh` and `run_seeders` with row assertions.
 #[test]
 fn mysql_run_seeders() {
-    // Integration tests require CI with service containers.
-    // Local runs without MySQL 8 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("mysql_run_seeders: skipped; integration tests require CI with MySQL 8 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::mysql_run_seeders__helper;
-    mysql_run_seeders__helper(Driver::Mysql);
+    crate::ndb_server_helpers::mysql_run_seeders_helper(Driver::Mysql);
 }
 
-
+/// NDDB `migrate`/`rollback`/`refresh` and `run_seeders` with row assertions.
 #[test]
 fn mariadb_run_seeders() {
-    // Integration tests require CI with service containers.
-    // Local runs without MariaDB 11 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("mariadb_run_seeders: skipped; integration tests require CI with MariaDB 11 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::mariadb_run_seeders__helper;
-    mariadb_run_seeders__helper(Driver::MariaDb);
+    crate::ndb_server_helpers::mariadb_run_seeders_helper(Driver::MariaDb);
 }
 
-/// Tests `run_factory` against an existing migration set.
-
+/// NDDB `run_factory` generating 3 rows, asserted via `count`, plus error check.
 #[test]
 fn pg_run_factory() {
-    // Integration tests require CI with service containers.
-    // Local runs without PostgreSQL 16 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("pg_run_factory: skipped; integration tests require CI with PostgreSQL 16 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::pg_run_factory__helper;
-    pg_run_factory__helper(Driver::Postgres);
+    crate::ndb_server_helpers::pg_run_factory_helper(Driver::Postgres);
 }
 
-
+/// NDDB `run_factory` generating 3 rows, asserted via `count`, plus error check.
 #[test]
 fn mysql_run_factory() {
-    // Integration tests require CI with service containers.
-    // Local runs without MySQL 8 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("mysql_run_factory: skipped; integration tests require CI with MySQL 8 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::mysql_run_factory__helper;
-    mysql_run_factory__helper(Driver::Mysql);
+    crate::ndb_server_helpers::mysql_run_factory_helper(Driver::Mysql);
 }
 
-
+/// NDDB `run_factory` generating 3 rows, asserted via `count`, plus error check.
 #[test]
 fn mariadb_run_factory() {
-    // Integration tests require CI with service containers.
-    // Local runs without MariaDB 11 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("mariadb_run_factory: skipped; integration tests require CI with MariaDB 11 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::mariadb_run_factory__helper;
-    mariadb_run_factory__helper(Driver::MariaDb);
+    crate::ndb_server_helpers::mariadb_run_factory_helper(Driver::MariaDb);
 }
 
 // ---------------------------------------------------------------------------
-//! Transactions
-//! ---------------------------------------------------------------------------
+// Transactions
+// ---------------------------------------------------------------------------
 
-/// Tests that database transactions commit and roll back correctly.
-
+/// NDDB explicit `BEGIN`/`COMMIT`, `BEGIN`/`ROLLBACK`, error rollback and
+/// post-completion verification on a fresh connection.
 #[test]
 fn pg_transaction_roundtrip() {
-    // Integration tests require CI with service containers.
-    // Local runs without PostgreSQL 16 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("pg_transaction_roundtrip: skipped; integration tests require CI with PostgreSQL 16 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::pg_transaction_roundtrip__helper;
-    pg_transaction_roundtrip__helper(Driver::Postgres);
+    crate::ndb_server_helpers::pg_transaction_roundtrip_helper(Driver::Postgres);
 }
 
-
+/// NDDB explicit `BEGIN`/`COMMIT`, `BEGIN`/`ROLLBACK`, error rollback and
+/// post-completion verification on a fresh connection.
 #[test]
 fn mysql_transaction_roundtrip() {
-    // Integration tests require CI with service containers.
-    // Local runs without MySQL 8 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("mysql_transaction_roundtrip: skipped; integration tests require CI with MySQL 8 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::mysql_transaction_roundtrip__helper;
-    mysql_transaction_roundtrip__helper(Driver::Mysql);
+    crate::ndb_server_helpers::mysql_transaction_roundtrip_helper(Driver::Mysql);
 }
 
-
+/// NDDB explicit `BEGIN`/`COMMIT`, `BEGIN`/`ROLLBACK`, error rollback and
+/// post-completion verification on a fresh connection.
 #[test]
 fn mariadb_transaction_roundtrip() {
-    // Integration tests require CI with service containers.
-    // Local runs without MariaDB 11 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("mariadb_transaction_roundtrip: skipped; integration tests require CI with MariaDB 11 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::mariadb_transaction_roundtrip__helper;
-    mariadb_transaction_roundtrip__helper(Driver::MariaDb);
+    crate::ndb_server_helpers::mariadb_transaction_roundtrip_helper(Driver::MariaDb);
 }
 
-
+/// NDDB SQLite `ndb::transaction` commit and rollback with row assertions.
 #[test]
 fn sqlite_transaction_roundtrip() {
-    // SQLite baseline; uses the bundled rusqlite driver.
-    // This test does not require a PostgreSQL/MySQL/MariaDB server.
     crate::ndb_server_helpers::sqlite_transaction_baseline();
 }
 
 // ---------------------------------------------------------------------------
-//! std.db Script Execution
-//! ---------------------------------------------------------------------------
+// std.db Script Execution
+// ---------------------------------------------------------------------------
 
-/// Tests `std.db` script execution against the database.
-
+/// NDDB `exec_multi` multi-statement script execution and error propagation.
 #[test]
 fn pg_std_db_script() {
-    // Integration tests require CI with service containers.
-    // Local runs without PostgreSQL 16 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("pg_std_db_script: skipped; integration tests require CI with PostgreSQL 16 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::pg_std_db_script__helper;
-    pg_std_db_script__helper(Driver::Postgres);
+    crate::ndb_server_helpers::pg_std_db_script_helper(Driver::Postgres);
 }
 
-
+/// NDDB `exec_multi` multi-statement script execution and error propagation.
 #[test]
 fn mysql_std_db_script() {
-    // Integration tests require CI with service containers.
-    // Local runs without MySQL 8 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("mysql_std_db_script: skipped; integration tests require CI with MySQL 8 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::mysql_std_db_script__helper;
-    mysql_std_db_script__helper(Driver::Mysql);
+    crate::ndb_server_helpers::mysql_std_db_script_helper(Driver::Mysql);
 }
 
-
+/// NDDB `exec_multi` multi-statement script execution and error propagation.
 #[test]
 fn mariadb_std_db_script() {
-    // Integration tests require CI with service containers.
-    // Local runs without MariaDB 11 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("mariadb_std_db_script: skipped; integration tests require CI with MariaDB 11 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::mariadb_std_db_script__helper;
-    mariadb_std_db_script__helper(Driver::MariaDb);
+    crate::ndb_server_helpers::mariadb_std_db_script_helper(Driver::MariaDb);
 }
 
 // ---------------------------------------------------------------------------
-//! Row Decoding (type conversion)
-//! ---------------------------------------------------------------------------
+// Row Decoding (type conversion)
+// ---------------------------------------------------------------------------
 
-/// Tests row decoding and type conversion.
-
+/// NDDB `query_rows`, `row_text`, `row_i64`, NULL decoding and conversion errors.
 #[test]
 fn pg_row_decoding_types() {
-    // Integration tests require CI with service containers.
-    // Local runs without PostgreSQL 16 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("pg_row_decoding_types: skipped; integration tests require CI with PostgreSQL 16 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::pg_row_decoding_types__helper;
-    pg_row_decoding_types__helper(Driver::Postgres);
+    crate::ndb_server_helpers::pg_row_decoding_types_helper(Driver::Postgres);
 }
 
-
+/// NDDB `query_rows`, `row_text`, `row_i64`, NULL decoding and conversion errors.
 #[test]
 fn mysql_row_decoding_types() {
-    // Integration tests require CI with service containers.
-    // Local runs without MySQL 8 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("mysql_row_decoding_types: skipped; integration tests require CI with MySQL 8 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::mysql_row_decoding_types__helper;
-    mysql_row_decoding_types__helper(Driver::Mysql);
+    crate::ndb_server_helpers::mysql_row_decoding_types_helper(Driver::Mysql);
 }
 
-
+/// NDDB `query_rows`, `row_text`, `row_i64`, NULL decoding and conversion errors.
 #[test]
 fn mariadb_row_decoding_types() {
-    // Integration tests require CI with service containers.
-    // Local runs without MariaDB 11 service are skipped with a message.
-    if std::env::var("CI").ok() != Some("true".into()) {
-        eprintln!("mariadb_row_decoding_types: skipped; integration tests require CI with MariaDB 11 service container");
-        return;
-    }
-    use crate::ndb_server_helpers::mariadb_row_decoding_types__helper;
-    mariadb_row_decoding_types__helper(Driver::MariaDb);
+    crate::ndb_server_helpers::mariadb_row_decoding_types_helper(Driver::MariaDb);
 }
 
 // ---------------------------------------------------------------------------
-//! Pool and Concurrency (SQLite baseline)
-//! ---------------------------------------------------------------------------
+// Pool and Concurrency (SQLite baseline + PostgreSQL 16 Criterion 9)
+// ---------------------------------------------------------------------------
 
-/// Tests `ConnectionPool` sequential reuse (baseline, SQLite only).
-
+/// NDDB `ConnectionPool` sequential checkout, reuse and row assertions.
 #[test]
 fn pool_sequential_reuse() {
-    // SQLite baseline; uses the bundled rusqlite driver.
-    // This test does not require PostgreSQL, MySQL, or MariaDB server.
     crate::ndb_server_helpers::pool_sequential_reuse_baseline();
 }
 
-/// Tests `ConnectionPool` capacity reservation atomicity (SQLite only).
-/// Checks that two threads cannot exceed `max_size` due to check-then-act race.
-
+/// NDDB `ConnectionPool` concurrent capacity reservation (`max_size = 2`).
 #[test]
 fn pool_capacity_reservation_atomic() {
-    // SQLite baseline; checks ConnectionPool capacity reservation atomicity.
-    // This test does not require PostgreSQL, MySQL, or MariaDB server.
     crate::ndb_server_helpers::pool_capacity_reservation_atomic_test();
 }
 
-/// Tests `PooledConnection::drop` returns healthy connections.
-
+/// NDDB `ConnectionPool` release and reuse of a healthy connection.
 #[test]
 fn pool_health_check_on_release() {
-    // SQLite baseline; PooledConnection::drop health check on release.
-    // This test does not require PostgreSQL, MySQL, or MariaDB server.
     crate::ndb_server_helpers::pool_health_check_on_release_test();
 }
 
-// Module-internal helpers would be placed in separate files under
-// `compiler/tests/ndb_server_integration_helpers/` and included via
-// `` module declarations.
-// This file centralises the test registry; per-driver logic lives
-// in those helpers to keep this file compilable without actual servers.
-
-// The CI workflow `.github/workflows/ci.yml` expands these tests via
-// matrix execution against `postgres:16`, `mysql:8`, and `mariadb:11`
-// service containers with appropriate health checks and test credentials
-// stored as GitHub Actions secrets.
+/// PostgreSQL 16 `ConnectionPool` concurrency (Criterion 9): max_size=2,
+/// 4 contended checkouts, no over-capacity, all connections returned/reusable.
+#[test]
+fn pg_pool_concurrency() {
+    crate::ndb_server_helpers::pg_pool_concurrency_baseline();
+}
 
 // End of ndb_server_integration_tests.rs

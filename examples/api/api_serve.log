@@ -1,0 +1,7 @@
+NUF server listening on http://127.0.0.1:8080 (development)
+  GET /learners
+  POST /learners
+  GET /learners/{id}
+  GET /openapi.json
+  GET /openapi.json
+  press Ctrl+C to stop

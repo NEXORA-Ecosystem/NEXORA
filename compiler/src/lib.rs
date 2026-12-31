@@ -19,6 +19,7 @@ pub mod nir;
 pub mod nls;
 pub mod nuf;
 pub mod nui;
+pub mod phase2;
 pub mod parser;
 pub mod perf;
 pub mod pkg;

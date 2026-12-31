@@ -43,6 +43,11 @@ impl StdlibError {
             message: msg.into(),
         }
     }
+
+    /// A public constructor for other compiler modules.
+    pub fn public_new(message: impl Into<String>) -> Self {
+        Self::new("NXL11011", message)
+    }
 }
 
 impl fmt::Display for StdlibError {
@@ -3254,6 +3259,94 @@ static STDLIB_BUILTINS: &[BuiltinSpec] = &[
         params: &[V],
         ret: V,
     },
+    // Phase 2 runtime enhancements, exposed under the std::nuf namespace.
+    // These touch global NUF state or do blocking I/O, so they are
+    // VM-only (see `is_vm_only_builtin`).
+    BuiltinSpec {
+        name: "std::nuf::auth_register",
+        params: &[S, S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::nuf::auth_authenticate",
+        params: &[S, S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::nuf::auth_login",
+        params: &[S, S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::nuf::auth_logout",
+        params: &[S],
+        ret: B,
+    },
+    BuiltinSpec {
+        name: "std::nuf::auth_current",
+        params: &[S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::nuf::session_create",
+        params: &[],
+        ret: S,
+    },
+    BuiltinSpec {
+        name: "std::nuf::session_set",
+        params: &[S, S, S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::nuf::session_get",
+        params: &[S, S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::nuf::session_destroy",
+        params: &[S],
+        ret: B,
+    },
+    BuiltinSpec {
+        name: "std::nuf::csrf_token",
+        params: &[S],
+        ret: S,
+    },
+    BuiltinSpec {
+        name: "std::nuf::csrf_valid",
+        params: &[S, S],
+        ret: B,
+    },
+    BuiltinSpec {
+        name: "std::nuf::audit_log",
+        params: &[S, S, V, V],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::nuf::audit_list",
+        params: &[],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::nuf::markdown",
+        params: &[S],
+        ret: S,
+    },
+    BuiltinSpec {
+        name: "std::nuf::upload_save",
+        params: &[S, S, S],
+        ret: S,
+    },
+    BuiltinSpec {
+        name: "std::nuf::mail_config",
+        params: &[S, I, S, S, S, S, S],
+        ret: V,
+    },
+    BuiltinSpec {
+        name: "std::nuf::send_email",
+        params: &[S, S, S],
+        ret: B,
+    },
     // std::db — blocking database access against the project's configured
     // driver. VM-only: the JavaScript backend rejects these at compile time.
     BuiltinSpec {
@@ -3331,10 +3424,35 @@ pub fn builtin(name: &str) -> Option<&'static BuiltinSpec> {
 /// JavaScript equivalent. The JavaScript backend rejects these at compile
 /// time (NXL2007) rather than emitting a call that could never succeed.
 pub fn is_vm_only_builtin(name: &str) -> bool {
-    name.starts_with("std::http::")
+    if name.starts_with("std::http::")
         || name.starts_with("std::networking::")
         || name.starts_with("std::concurrency::")
         || name.starts_with("std::db::")
+    {
+        return true;
+    }
+    // The Phase 2 additions under std::nuf touch global NUF state or do
+    // blocking I/O; only the pure request/response map helpers stay
+    // available to the JavaScript backend.
+    const PURE_NUF_BUILTINS: &[&str] = &[
+        "std::nuf::request",
+        "std::nuf::with_query",
+        "std::nuf::with_header",
+        "std::nuf::with_cookie",
+        "std::nuf::with_body",
+        "std::nuf::response",
+        "std::nuf::json_response",
+        "std::nuf::error_response",
+        "std::nuf::redirect",
+        "std::nuf::header",
+        "std::nuf::query",
+        "std::nuf::cookie",
+        "std::nuf::json_body",
+    ];
+    if name.starts_with("std::nuf::") {
+        return !PURE_NUF_BUILTINS.contains(&name);
+    }
+    false
 }
 
 /// The canonical `std::<module>` prefix for a module name, accepting both the
@@ -3566,6 +3684,64 @@ pub fn call_builtin(name: &str, args: &[NxlValue]) -> StdResult<NxlValue> {
         "std::nuf::query" => nuf::query(&args[0], as_str(&args[1])?).map(NxlValue::Str),
         "std::nuf::cookie" => nuf::cookie(&args[0], as_str(&args[1])?).map(NxlValue::Str),
         "std::nuf::json_body" => nuf::json_body(&args[0]),
+        // Phase 2 runtime enhancements (see src/phase2.rs).
+        "std::nuf::auth_register" => crate::phase2::auth_register(
+            as_str(&args[0])?,
+            as_str(&args[1])?,
+        ),
+        "std::nuf::auth_authenticate" => crate::phase2::auth_authenticate(
+            as_str(&args[0])?,
+            as_str(&args[1])?,
+        ),
+        "std::nuf::auth_login" => crate::phase2::auth_login(
+            as_str(&args[0])?,
+            as_str(&args[1])?,
+        ),
+        "std::nuf::auth_logout" => crate::phase2::auth_logout(as_str(&args[0])?),
+        "std::nuf::auth_current" => crate::phase2::auth_current(as_str(&args[0])?),
+        "std::nuf::session_create" => crate::phase2::session_create(),
+        "std::nuf::session_set" => crate::phase2::session_set(
+            as_str(&args[0])?,
+            as_str(&args[1])?,
+            as_str(&args[2])?,
+        ),
+        "std::nuf::session_get" => crate::phase2::session_get(
+            as_str(&args[0])?,
+            as_str(&args[1])?,
+        ),
+        "std::nuf::session_destroy" => crate::phase2::session_destroy(as_str(&args[0])?),
+        "std::nuf::csrf_token" => crate::phase2::csrf_token(as_str(&args[0])?),
+        "std::nuf::csrf_valid" => crate::phase2::csrf_valid(
+            as_str(&args[0])?,
+            as_str(&args[1])?,
+        ),
+        "std::nuf::audit_log" => crate::phase2::audit_log(
+            as_str(&args[0])?,
+            as_str(&args[1])?,
+            &args[2],
+            &args[3],
+        ),
+        "std::nuf::audit_list" => crate::phase2::audit_list(),
+        "std::nuf::markdown" => crate::phase2::markdown(as_str(&args[0])?),
+        "std::nuf::upload_save" => crate::phase2::upload_save(
+            as_str(&args[0])?,
+            as_str(&args[1])?,
+            as_str(&args[2])?,
+        ),
+        "std::nuf::mail_config" => crate::phase2::mail_config(
+            as_str(&args[0])?,
+            as_int(&args[1])?,
+            as_str(&args[2])?,
+            as_str(&args[3])?,
+            as_str(&args[4])?,
+            as_str(&args[5])?,
+            as_str(&args[6])?,
+        ),
+        "std::nuf::send_email" => crate::phase2::send_email(
+            as_str(&args[0])?,
+            as_str(&args[1])?,
+            as_str(&args[2])?,
+        ),
         "std::db::open" => Ok(NxlValue::Int(db::open(as_str(&args[0])?)?)),
         "std::db::query" => db::query(as_int(&args[0])?, as_str(&args[1])?, &args[2..]),
         "std::db::execute" => Ok(NxlValue::Int(db::execute(
