@@ -357,6 +357,12 @@ impl CompiledProgram {
         let source_name = read_str(data, &mut cursor)?;
         let entry_point = read_str(data, &mut cursor)?;
         let chunk_count = read_u32(data, &mut cursor)? as usize;
+        let remaining = data.len().saturating_sub(cursor);
+        if chunk_count > remaining {
+            return Err(format!(
+                "malformed bytecode: chunk count {chunk_count} exceeds remaining bytes {remaining}"
+            ));
+        }
         let mut chunks = Vec::with_capacity(chunk_count);
         for _ in 0..chunk_count {
             chunks.push(deserialize_chunk(data, &mut cursor)?);
@@ -460,16 +466,34 @@ fn deserialize_chunk(data: &[u8], cursor: &mut usize) -> Result<Chunk, String> {
     let local_count = read_u32(data, cursor)?;
     let source_name = read_str(data, cursor)?;
     let pool_len = read_u32(data, cursor)? as usize;
+    let remaining = data.len().saturating_sub(*cursor);
+    if pool_len > remaining {
+        return Err(format!(
+            "malformed bytecode: pool entry count {pool_len} exceeds remaining bytes {remaining}"
+        ));
+    }
     let mut pool = ConstantPool::new();
     for _ in 0..pool_len {
         pool.entries.push(deserialize_pool_entry(data, cursor)?);
     }
     let code_len = read_u32(data, cursor)? as usize;
+    let remaining = data.len().saturating_sub(*cursor);
+    if code_len > remaining {
+        return Err(format!(
+            "malformed bytecode: opcode count {code_len} exceeds remaining bytes {remaining}"
+        ));
+    }
     let mut code = Vec::with_capacity(code_len);
     for _ in 0..code_len {
         code.push(deserialize_opcode(data, cursor)?);
     }
     let local_names_len = read_u32(data, cursor)? as usize;
+    let remaining = data.len().saturating_sub(*cursor);
+    if local_names_len > remaining {
+        return Err(format!(
+            "malformed bytecode: local name count {local_names_len} exceeds remaining bytes {remaining}"
+        ));
+    }
     let mut local_names = Vec::with_capacity(local_names_len);
     for _ in 0..local_names_len {
         let slot = read_u32(data, cursor)?;
@@ -2849,8 +2873,16 @@ impl Vm {
                 }
 
                 Opcode::Call { name, argc } => {
-                    let mut args = vec![Value::Unit; argc as usize];
-                    for i in (0..argc as usize).rev() {
+                    let argc = argc as usize;
+                    if argc > self.stack.len() {
+                        return Err(VmFault::Fatal(format!(
+                            "malformed bytecode: call argc {argc} exceeds stack size {}",
+                            self.stack.len()
+                        )));
+                    }
+                    let mut args = Vec::with_capacity(argc);
+                    args.resize(argc, Value::Unit);
+                    for i in (0..argc).rev() {
                         args[i] = self.stack.pop().unwrap_or(Value::Unit);
                     }
                     match self.call_function(&name, args) {
@@ -2867,7 +2899,14 @@ impl Vm {
                     name,
                     capture_count,
                 } => {
-                    let mut captures = Vec::with_capacity(capture_count as usize);
+                    let capture_count = capture_count as usize;
+                    if capture_count > self.stack.len() {
+                        return Err(VmFault::Fatal(format!(
+                            "malformed bytecode: closure capture_count {capture_count} exceeds stack size {}",
+                            self.stack.len()
+                        )));
+                    }
+                    let mut captures = Vec::with_capacity(capture_count);
                     for _ in 0..capture_count {
                         captures.push(self.stack.pop().unwrap_or(Value::Unit));
                     }
@@ -2881,9 +2920,16 @@ impl Vm {
                 Opcode::CallIndirect { argc } => {
                     // The callee was pushed last (on top), so pop it first,
                     // then the arguments in reverse.
+                    let argc = argc as usize;
+                    if argc + 1 > self.stack.len() {
+                        return Err(VmFault::Fatal(format!(
+                            "malformed bytecode: indirect call argc {argc} exceeds available stack {}",
+                            self.stack.len()
+                        )));
+                    }
                     let callee = self.stack.pop().unwrap_or(Value::Unit);
-                    let mut args = vec![Value::Unit; argc as usize];
-                    for i in (0..argc as usize).rev() {
+                    let mut args = vec![Value::Unit; argc];
+                    for i in (0..argc).rev() {
                         args[i] = self.stack.pop().unwrap_or(Value::Unit);
                     }
                     let (name, captures) = match callee {
@@ -2935,8 +2981,15 @@ impl Vm {
                 }
 
                 Opcode::CallMethod { method, argc } => {
-                    let mut args = vec![Value::Unit; argc as usize];
-                    for i in (0..argc as usize).rev() {
+                    let argc = argc as usize;
+                    if argc + 1 > self.stack.len() {
+                        return Err(VmFault::Fatal(format!(
+                            "malformed bytecode: method call argc {argc} exceeds available stack {}",
+                            self.stack.len()
+                        )));
+                    }
+                    let mut args = vec![Value::Unit; argc];
+                    for i in (0..argc).rev() {
                         args[i] = self.stack.pop().unwrap_or(Value::Unit);
                     }
                     let receiver = self.stack.pop().unwrap_or(Value::Unit);
@@ -3007,8 +3060,15 @@ impl Vm {
                 }
 
                 Opcode::SpawnMethod { method, argc } => {
-                    let mut args = vec![Value::Unit; argc as usize];
-                    for i in (0..argc as usize).rev() {
+                    let argc = argc as usize;
+                    if argc + 1 > self.stack.len() {
+                        return Err(VmFault::Fatal(format!(
+                            "malformed bytecode: spawn method argc {argc} exceeds available stack {}",
+                            self.stack.len()
+                        )));
+                    }
+                    let mut args = vec![Value::Unit; argc];
+                    for i in (0..argc).rev() {
                         args[i] = self.stack.pop().unwrap_or(Value::Unit);
                     }
                     let receiver = self.stack.pop().unwrap_or(Value::Unit);
